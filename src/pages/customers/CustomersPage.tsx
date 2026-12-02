@@ -22,7 +22,7 @@ import {
 
 export const CustomersPage: React.FC = () => {
   const navigate = useNavigate();
-  const { customers } = useStore();
+  const { customers, settings } = useStore();
   const [search, setSearch] = useState('');
   const [activeTab, setActiveTab] = useState('ALL');
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -123,7 +123,7 @@ export const CustomersPage: React.FC = () => {
         <MetricBlock
           label="VIP TIER COLLECTORS"
           value={vipCount}
-          subtext="Lifetime spend > ₹40,000"
+          subtext={`Lifetime spend > ${formatINR(settings.vipSpendThreshold)}`}
         />
         <MetricBlock
           label="AGGREGATE LTV"

@@ -175,6 +175,7 @@ function mapCustomer(c: DbPosCustomer): Customer {
     ordersCount: c.orders_count,
     totalSpend: c.total_spend,
     averageOrderValue: avgOrder,
+    // Re-worked out with the VIP amount from Settings when the store saves it.
     segment: c.total_spend > 40000 ? 'VIP' : c.orders_count > 0 ? 'ACTIVE' : 'NEW',
     createdAt: toIstDateTime(c.created_at).substring(0, 10),
   };

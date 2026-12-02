@@ -17,6 +17,7 @@ import {
 import * as posApi from '../api/pos';
 import { getCurrentStaff } from '../api/auth';
 import { billDetailsFromDb } from '../api/shop';
+import { customerSegment } from '../utils/customerSegment';
 import { supabase } from '../lib/supabaseClient';
 import { toIstDateTime } from '../utils/formatters';
 
@@ -101,6 +102,12 @@ let currentState: CommerceState = {
 const listeners = new Set<(state: CommerceState) => void>();
 
 function saveState(state: CommerceState) {
+  // VIP / bought before / new follows the VIP amount in Settings, so every
+  // screen shows the same segment whenever customers or that amount change.
+  const vip = state.settings.vipSpendThreshold;
+  if (state.customers !== currentState.customers || vip !== currentState.settings.vipSpendThreshold) {
+    state = { ...state, customers: state.customers.map((c) => ({ ...c, segment: customerSegment(c, vip) })) };
+  }
   currentState = state;
   listeners.forEach((listener) => listener(currentState));
 }
