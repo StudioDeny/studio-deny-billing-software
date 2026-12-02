@@ -4,7 +4,7 @@ import { useStore, store } from '../../services/store';
 import { Button } from '../../components/ui/Button';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { formatINR } from '../../utils/formatters';
-import { printThermalReceipt, printTaxInvoice } from '../../utils/receiptPrinter';
+import { printBill } from '../../utils/printBill';
 import { BarcodeSvg } from '../../components/common/BarcodeSvg';
 import { BillQr } from '../../components/common/BillQr';
 import { splitCgstSgst, formatRate } from '../../utils/tax';
@@ -50,38 +50,15 @@ export const BillDetailPage: React.FC = () => {
     );
   }
 
+  // Reprints use the bill's own items, payments and tax rate with today's
+  // shop lines from Settings (utils/printBill).
   const handlePrint = () => {
-    const receiptData = {
-      orderNumber: bill.orderNumber,
-      createdAt: bill.createdAt,
-      customerName: bill.customerName,
-      customerPhone: bill.customerPhone,
-      customerEmail: bill.customerEmail,
-      customerGstin: bill.customerGstin,
-      items: bill.items,
-      subtotal: bill.subtotal,
-      discount: bill.discount,
-      taxAmount: bill.taxAmount,
-      grandTotal: bill.grandTotal,
-      paymentMethod: bill.paymentMethod,
-      paymentSplits: bill.paymentSplits,
-      changeAmount: bill.changeAmount,
-      storeSettings: {
-        storeName: settings.storeName,
-        address: settings.address,
-        cityState: settings.cityState,
-        gstin: settings.gstin,
-        pan: settings.pan,
-        taxRate: bill.taxRate ?? 0,
-      },
-    };
-
     if (activeView === 'SLIP') {
-      store.addToast('Printing Receipt', `Sent ${bill.orderNumber} to Thermal POS-80.`, 'info');
-      printThermalReceipt(receiptData);
+      store.addToast('Printing Receipt', `Sent ${bill.orderNumber} to the slip printer.`, 'info');
+      void printBill(bill, settings, 'SLIP');
     } else {
       store.addToast('Generating Invoice', `Opening A4 Tax Invoice for ${bill.orderNumber}.`, 'info');
-      printTaxInvoice(receiptData);
+      void printBill(bill, settings, 'TAX_INVOICE');
     }
   };
 
@@ -171,16 +148,18 @@ export const BillDetailPage: React.FC = () => {
         <div className="thermal-receipt-print max-w-md mx-auto bg-[#D5D5D8] border border-dashed border-[#111111] p-6 sm:p-8 font-mono text-xs shadow-md space-y-4 print:border-none print:shadow-none print:p-0">
           <div className="border-b border-[rgba(0,0,0,0.18)] pb-3 text-center">
             <div className="font-display font-black text-2xl tracking-tighter">
-              {settings.storeName || 'STUDIO DENY'}
+              {settings.bill.companyName}
             </div>
-            <div className="text-[10px] tracking-widest text-[#4A4844] uppercase mt-0.5">
-              HIGH-CLASS STREETWEAR FLAGSHIP
-            </div>
-            {settings.address && (
-              <div className="text-[9px] text-[#4A4844] mt-1">{settings.address}</div>
+            {settings.bill.tagline && (
+              <div className="text-[10px] tracking-widest text-[#4A4844] uppercase mt-0.5">
+                {settings.bill.tagline}
+              </div>
             )}
-            {settings.gstin && (
-              <div className="text-[9px] text-[#4A4844]">GSTIN: {settings.gstin}</div>
+            {settings.bill.address && (
+              <div className="text-[9px] text-[#4A4844] mt-1">{settings.bill.address}</div>
+            )}
+            {settings.bill.gstin && (
+              <div className="text-[9px] text-[#4A4844]">GSTIN: {settings.bill.gstin}</div>
             )}
           </div>
 
@@ -252,7 +231,10 @@ export const BillDetailPage: React.FC = () => {
             {bill.paymentSplits && bill.paymentSplits.length > 0 ? (
               bill.paymentSplits.map((s, idx) => (
                 <div key={idx} className="flex justify-between text-[#4A4844]">
-                  <span>{s.method}:</span>
+                  <span>
+                    {s.method}
+                    {s.upiAccount && <span className="no-print"> · {s.upiAccount}</span>}:
+                  </span>
                   <span className="font-semibold">{formatINR(s.amount)}</span>
                 </div>
               ))
@@ -272,13 +254,13 @@ export const BillDetailPage: React.FC = () => {
 
           {/* Barcode & Footer */}
           <div className="pt-3 border-t border-[rgba(0,0,0,0.1)] space-y-1 text-center">
-            <BarcodeSvg value={bill.orderNumber} width={180} height={28} />
+            {settings.bill.showBarcode && <BarcodeSvg value={bill.orderNumber} width={180} height={28} />}
             <div className="pt-2">
-              <BillQr bill={{ ...bill, storeName: settings.storeName, gstin: settings.gstin }} />
+              <BillQr billId={bill.id} />
             </div>
-            <div className="text-[9px] text-[#4A4844] uppercase mt-1">
-              STUDIO DENY · ALL SALES FINAL ON DROP CAPSULES
-            </div>
+            {settings.bill.footer && (
+              <div className="text-[9px] text-[#4A4844] uppercase mt-1">{settings.bill.footer}</div>
+            )}
           </div>
         </div>
       )}
@@ -290,28 +272,35 @@ export const BillDetailPage: React.FC = () => {
           <div className="flex flex-col sm:flex-row justify-between items-start border-b border-[#111111] pb-6 gap-6">
             <div>
               <div className="font-display font-black text-3xl tracking-tighter text-[#111111]">
-                {settings.storeName || 'STUDIO DENY'}
+                {settings.bill.companyName}
               </div>
-              <div className="text-[11px] text-[#4A4844] uppercase tracking-widest mt-0.5">
-                HIGH-CLASS STREETWEAR COMMERCE
-              </div>
+              {settings.bill.tagline && (
+                <div className="text-[11px] text-[#4A4844] uppercase tracking-widest mt-0.5">
+                  {settings.bill.tagline}
+                </div>
+              )}
               <div className="text-xs text-[#111111] mt-2 space-y-0.5">
-                {settings.address && <div>{settings.address}</div>}
-                {settings.cityState && <div>{settings.cityState}</div>}
-                {(settings.gstin || settings.pan) && (
+                {settings.bill.address && <div>{settings.bill.address}</div>}
+                {settings.bill.cityState && <div>{settings.bill.cityState}</div>}
+                {(settings.bill.phone || settings.bill.email) && (
+                  <div>{[settings.bill.phone, settings.bill.email].filter(Boolean).join(' · ')}</div>
+                )}
+                {(settings.bill.gstin || settings.bill.pan) && (
                   <div>
-                    {settings.gstin && `GSTIN: ${settings.gstin}`}
-                    {settings.gstin && settings.pan && ' · '}
-                    {settings.pan && `PAN: ${settings.pan}`}
+                    {settings.bill.gstin && `GSTIN: ${settings.bill.gstin}`}
+                    {settings.bill.gstin && settings.bill.pan && ' · '}
+                    {settings.bill.pan && `PAN: ${settings.bill.pan}`}
                   </div>
                 )}
               </div>
             </div>
 
             <div className="text-left sm:text-right space-y-1">
-              <div className="text-xs font-bold bg-[#111111] text-[#E2E2E4] px-2.5 py-1 inline-block uppercase tracking-widest">
-                TAX INVOICE
-              </div>
+              {settings.bill.invoiceTitle && (
+                <div className="text-xs font-bold bg-[#111111] text-[#E2E2E4] px-2.5 py-1 inline-block uppercase tracking-widest">
+                  {settings.bill.invoiceTitle}
+                </div>
+              )}
               <div className="font-display font-extrabold text-xl text-[#111111] pt-1">
                 {bill.orderNumber}
               </div>
