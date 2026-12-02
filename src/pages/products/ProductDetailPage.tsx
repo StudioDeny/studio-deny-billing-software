@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
+import { productNeedsRestock, isLowStock } from '../../utils/stock';
 import { useStore, store } from '../../services/store';
 import { Button } from '../../components/ui/Button';
 import { StatusBadge } from '../../components/ui/StatusBadge';
@@ -25,7 +26,8 @@ import {
 export const ProductDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { products, inventoryLogs } = useStore();
+  const { products, inventoryLogs, settings } = useStore();
+  const lowAt = settings.lowStockThreshold;
 
   const product = products.find((p) => p.id === id || p.sku.toLowerCase() === id?.toLowerCase());
 
@@ -94,7 +96,7 @@ export const ProductDetailPage: React.FC = () => {
             {product.sku}
           </span>
           <StatusBadge status={product.status} />
-          {product.totalStock < 20 && <StatusBadge status="LOW STOCK" />}
+          {product.totalStock > 0 && productNeedsRestock(product, lowAt) && <StatusBadge status="LOW STOCK" />}
         </div>
 
         <div className="flex items-center gap-3">
@@ -284,8 +286,8 @@ export const ProductDetailPage: React.FC = () => {
             />
             <MetricBlock
               label="STOCK STATUS"
-              value={product.totalStock === 0 ? 'SOLD OUT' : product.totalStock < 20 ? 'LOW STOCK' : 'HEALTHY'}
-              subtext="Reorder threshold 20"
+              value={product.totalStock === 0 ? 'SOLD OUT' : productNeedsRestock(product, lowAt) ? 'LOW STOCK' : 'HEALTHY'}
+              subtext={`Low = ${lowAt} pcs or fewer in a colour / size`}
             />
           </div>
 
@@ -334,7 +336,7 @@ export const ProductDetailPage: React.FC = () => {
                           className={`font-bold px-2 py-0.5 text-xs ${
                             v.stock === 0
                               ? 'bg-red-100 text-red-700'
-                              : v.stock < 5
+                              : isLowStock(v, lowAt)
                               ? 'bg-amber-100 text-amber-800'
                               : 'text-[#111111]'
                           }`}
@@ -344,7 +346,7 @@ export const ProductDetailPage: React.FC = () => {
                       </td>
                       <td className="py-3 px-4">
                         <StatusBadge
-                          status={v.stock === 0 ? 'OUT OF STOCK' : v.stock < 5 ? 'LOW STOCK' : 'IN STOCK'}
+                          status={v.stock === 0 ? 'OUT OF STOCK' : isLowStock(v, lowAt) ? 'LOW STOCK' : 'IN STOCK'}
                         />
                       </td>
                       <td className="py-3 px-4 text-right">

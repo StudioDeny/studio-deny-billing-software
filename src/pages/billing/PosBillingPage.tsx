@@ -12,6 +12,7 @@ import { BillQr } from '../../components/common/BillQr';
 import { slabTaxRate, taxFor, splitCgstSgst, formatRate } from '../../utils/tax';
 import { isValidGstin, normalizeGstin } from '../../utils/gstin';
 import { singleItemVariant, variantLabel } from '../../utils/singleItem';
+import { isLowStock } from '../../utils/stock';
 import { Product, ProductVariant, PaymentSplit, Order } from '../../types';
 import {
   Search,
@@ -1667,7 +1668,7 @@ export const PosBillingPage: React.FC = () => {
                       className={`text-[9px] font-bold px-1.5 py-0.2 mt-1 ${
                         v.stock <= 0
                           ? 'bg-red-100 text-red-700'
-                          : v.stock < 5
+                          : isLowStock(v, settings.lowStockThreshold)
                           ? 'bg-amber-100 text-amber-800'
                           : 'bg-[#D5D5D8] text-[#111111]'
                       }`}

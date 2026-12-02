@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { productNeedsRestock } from '../../utils/stock';
 import { useStore, store } from '../../services/store';
 import { Button } from '../../components/ui/Button';
 import { StatusBadge } from '../../components/ui/StatusBadge';
@@ -14,12 +15,13 @@ import { Plus, Search, ArrowRight, Shirt, Layers, Tag } from 'lucide-react';
 
 export const ProductsPage: React.FC = () => {
   const navigate = useNavigate();
-  const { products, collections } = useStore();
+  const { products, collections, settings } = useStore();
   const [search, setSearch] = useState('');
   const [collectionFilter, setCollectionFilter] = useState('ALL');
   const totalUnits = products.reduce((sum, p) => sum + p.totalStock, 0);
   const totalCatalogValue = products.reduce((sum, p) => sum + p.price * p.totalStock, 0);
-  const lowStockCount = products.filter((p) => p.totalStock < 20).length;
+  // Low stock follows Settings -> Customers & stock (pieces per colour / size).
+  const lowStockCount = products.filter((p) => productNeedsRestock(p, settings.lowStockThreshold)).length;
 
   const filterTabs = [
     { id: 'ALL', label: 'ALL COLLECTIONS', count: products.length },
@@ -175,7 +177,7 @@ export const ProductsPage: React.FC = () => {
                 </td>
 
                 <td className="py-4 px-4 text-right font-mono">
-                  {prod.totalStock < 20 ? (
+                  {productNeedsRestock(prod, settings.lowStockThreshold) ? (
                     <span className="font-bold text-rose-700 bg-rose-50 px-2 py-0.5 border border-rose-200">
                       {prod.totalStock} UNITS
                     </span>
