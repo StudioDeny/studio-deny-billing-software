@@ -16,7 +16,7 @@ import {
 } from '../types';
 import * as posApi from '../api/pos';
 import { getCurrentStaff } from '../api/auth';
-import { dbRoleForStaffRole } from '../constants/permissions';
+import { billDetailsFromDb } from '../api/shop';
 import { supabase } from '../lib/supabaseClient';
 import { toIstDateTime } from '../utils/formatters';
 
@@ -25,6 +25,7 @@ interface PaymentSplitLike {
   amount: number;
   tendered?: number;
   change?: number;
+  upiAccount?: string;
 }
 
 export interface StoreCategory {
@@ -76,16 +77,23 @@ let currentState: CommerceState = {
     website: 'studiodeny.com',
     gstin: '',
     pan: '',
-    invoicePrefix: 'SD',
-    startingInvoiceNumber: 1000250,
+    invoicePrefix: 'SDS',
+    webInvoicePrefix: 'SDW',
+    startingInvoiceNumber: 1,
     currency: 'INR',
     taxRate: 0,
     taxThreshold: 2599,
-    taxRateLow: 5,
-    taxRateHigh: 18,
+    taxRateLow: 0,
+    taxRateHigh: 0,
     shippingFlatRate: 0,
     freeShippingThreshold: 0,
-    printer: { name: 'Thermal POS-80', status: 'OFFLINE', connection: 'USB' },
+    vipSpendThreshold: 40000,
+    lowStockThreshold: 5,
+    defaultDiscountPct: 0,
+    paperWidth: '80MM',
+    autoPrint: true,
+    bill: billDetailsFromDb(null),
+    printer: { name: '', status: 'OFFLINE', connection: 'USB' },
   },
   toasts: [],
   ready: false,
@@ -240,6 +248,7 @@ export const store = {
       amount: p.amount,
       tendered: p.tendered ?? null,
       changeAmount: p.change ?? null,
+      upiAccount: p.upiAccount ?? null,
     }));
 
     // orderData.discount is the total saving (item + bill); the database nets
@@ -442,10 +451,7 @@ export const store = {
     role: 'OWNER' | 'MANAGER' | 'BILLING' | 'FULFILLMENT';
     permissions: string[];
   }): Promise<StaffMember> => {
-    const newStaff = await posApi.createStaffAccount({
-      ...input,
-      dbRole: dbRoleForStaffRole(input.role),
-    });
+    const newStaff = await posApi.createStaffAccount(input);
 
     const staff = await posApi.fetchStaff();
     saveState({ ...currentState, staff });
@@ -508,6 +514,7 @@ export const store = {
   },
 
   // SETTINGS
+  // Saves whatever was changed in Settings (only the fields given).
   updateSettings: async (updates: Partial<CommerceSettings>) => {
     await posApi.saveSettings({
       taxRate: updates.taxRate,
@@ -518,15 +525,22 @@ export const store = {
       freeShippingThreshold: updates.freeShippingThreshold,
       currency: updates.currency,
       invoicePrefix: updates.invoicePrefix,
+      webInvoicePrefix: updates.webInvoicePrefix,
       printerName: updates.printer?.name,
       printerConnection: updates.printer?.connection,
+      vipSpendThreshold: updates.vipSpendThreshold,
+      lowStockThreshold: updates.lowStockThreshold,
+      defaultDiscountPct: updates.defaultDiscountPct,
+      paperWidth: updates.paperWidth,
+      autoPrint: updates.autoPrint,
+      bill: updates.bill,
     });
     const settings = await posApi.fetchSettings();
     saveState({
       ...currentState,
       settings,
     });
-    store.addToast('Settings Saved', 'Commerce operating system configuration updated.', 'success');
+    store.addToast('Settings Saved', 'Saved to the database for every till.', 'success');
   },
 
   reloadFromDatabase: async () => {
@@ -538,7 +552,7 @@ export const store = {
     await posApi.recordTestPrint();
     const settings = await posApi.fetchSettings();
     saveState({ ...currentState, settings });
-    store.addToast('Printer Test Successful', 'Receipt printed on Thermal POS-80 & Brother Laser.', 'success');
+    store.addToast('Print Dialog Opened', 'The test slip was sent to the browser print dialog.', 'success');
   },
 };
 

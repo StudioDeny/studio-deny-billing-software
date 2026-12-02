@@ -1,4 +1,3 @@
-import { createClient } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabaseClient';
 import { fetchAllRows } from './fetchAll';
 import {
@@ -27,12 +26,14 @@ import {
   DbPosStaff,
   DbPosBill,
   DbPosBillItem,
+  DbPosPaymentTransaction,
   DbPosInventoryLog,
   DbPosReturn,
   DbPosSettings,
   DbInvoiceSettings,
   DbBrandSettings,
 } from '../types/supabase';
+import { billDetailsFromDb, billDetailsToDb } from './shop';
 
 function mapVariant(v: DbProductVariant): ProductVariant {
   return {
@@ -253,46 +254,20 @@ export async function createStaffAccount(input: {
   password: string;
   role: 'OWNER' | 'MANAGER' | 'BILLING' | 'FULFILLMENT';
   permissions: string[];
-  dbRole: 'admin' | 'staff';
 }): Promise<StaffMember> {
-  // A brand-new login must never be created on the app's main client — that
-  // would replace the admin's own active session with the new user's session.
-  // A throwaway client (same project, publishable key only) creates the auth
-  // account in isolation; the admin's session (on `supabase`) is untouched.
-  const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string;
-  const supabaseKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string;
-  const provisioning = createClient(supabaseUrl, supabaseKey, {
-    auth: { autoRefreshToken: false, persistSession: false },
+  // One database call makes the login (already confirmed, no email sent),
+  // its access role and the staff row together - see
+  // db/migrations/0010_staff_logins.sql. supabase.auth.signUp is not used:
+  // Supabase can reject sign-ups to the login domain (pos.studiodeny.com).
+  const { data, error } = await supabase.rpc('pos_create_staff_login', {
+    p_login: input.email,
+    p_password: input.password,
+    p_display_name: input.displayName,
+    p_role: input.role,
+    p_permissions: input.permissions,
   });
-
-  const { data: signUpData, error: signUpError } = await provisioning.auth.signUp({
-    email: input.email,
-    password: input.password,
-  });
-  if (signUpError) throw new Error(signUpError.message);
-  if (!signUpData.user) throw new Error('Account creation did not return a user.');
-
-  const newUserId = signUpData.user.id;
-
-  const { error: roleError } = await supabase
-    .from('user_roles')
-    .insert({ user_id: newUserId, role: input.dbRole });
-  if (roleError) throw new Error(roleError.message);
-
-  const { data: staffRow, error: staffError } = await supabase
-    .from('pos_staff')
-    .insert({
-      user_id: newUserId,
-      display_name: input.displayName,
-      role: input.role,
-      permissions: input.permissions,
-      is_active: true,
-    })
-    .select('*')
-    .single();
-  if (staffError) throw new Error(staffError.message);
-
-  return mapStaff(staffRow as DbPosStaff);
+  if (error) throw new Error(error.message);
+  return mapStaff(data as DbPosStaff);
 }
 
 export async function updateStaffPermissions(
@@ -310,12 +285,24 @@ export async function updateStaffPermissions(
   if (error) throw new Error(error.message);
 }
 
-function mapBillToOrder(
+export function mapBillToOrder(
   bill: DbPosBill,
   items: DbPosBillItem[],
   customer: DbPosCustomer | undefined,
-  staffName?: string
+  staffName?: string,
+  payments: DbPosPaymentTransaction[] = []
 ): Order {
+  // How the bill was really paid (one method, or a split across several),
+  // and which shop UPI ID a UPI payment went to.
+  const splits = payments.map((p) => ({
+    id: p.id,
+    method: p.method,
+    amount: Number(p.amount) || 0,
+    tendered: p.tendered ?? undefined,
+    change: p.change_amount ?? undefined,
+    upiAccount: p.upi_account ?? undefined,
+  }));
+  const cash = splits.find((p) => p.method === 'CASH');
   const orderItems: OrderItem[] = items
     .filter((i) => i.bill_id === bill.id)
     .map((i) => ({
@@ -358,7 +345,10 @@ function mapBillToOrder(
     grandTotal: bill.grand_total,
     paymentStatus: bill.payment_status,
     fulfillmentStatus: 'DELIVERED',
-    paymentMethod: 'CASH',
+    paymentMethod: splits.length > 1 ? 'SPLIT' : splits[0]?.method || 'CASH',
+    paymentSplits: splits,
+    tenderedAmount: cash?.tendered,
+    changeAmount: cash?.change,
     channel: 'OFFLINE',
     createdAt: toIstDateTime(bill.created_at),
     timeline: [
@@ -377,6 +367,7 @@ export async function fetchBills(): Promise<Order[]> {
     { data: items, error: iErr },
     { data: customers, error: cErr },
     { data: staffRows, error: sErr },
+    { data: paymentRows, error: pErr },
   ] = await Promise.all([
     fetchAllRows((from, to) =>
       supabase.from('pos_bills').select('*').order('created_at', { ascending: false }).order('id').range(from, to)
@@ -384,11 +375,20 @@ export async function fetchBills(): Promise<Order[]> {
     fetchAllRows((from, to) => supabase.from('pos_bill_items').select('*').order('id').range(from, to)),
     fetchAllRows((from, to) => supabase.from('pos_customers').select('*').order('id').range(from, to)),
     fetchAllRows((from, to) => supabase.from('pos_staff').select('*').order('id').range(from, to)),
+    fetchAllRows((from, to) => supabase.from('pos_payment_transactions').select('*').order('id').range(from, to)),
   ]);
   if (bErr) throw new Error(bErr.message);
   if (iErr) throw new Error(iErr.message);
   if (cErr) throw new Error(cErr.message);
   if (sErr) throw new Error(sErr.message);
+  if (pErr) throw new Error(pErr.message);
+
+  const paymentsByBill = new Map<string, DbPosPaymentTransaction[]>();
+  for (const pay of (paymentRows || []) as DbPosPaymentTransaction[]) {
+    const list = paymentsByBill.get(pay.bill_id);
+    if (list) list.push(pay);
+    else paymentsByBill.set(pay.bill_id, [pay]);
+  }
 
   const customerById = new Map(((customers || []) as DbPosCustomer[]).map((c) => [c.id, c]));
   const staffNameById = new Map(((staffRows || []) as DbPosStaff[]).map((s) => [s.id, s.display_name]));
@@ -404,7 +404,8 @@ export async function fetchBills(): Promise<Order[]> {
       b,
       itemsByBill.get(b.id) ?? [],
       b.pos_customer_id ? customerById.get(b.pos_customer_id) : undefined,
-      b.staff_id ? staffNameById.get(b.staff_id) : undefined
+      b.staff_id ? staffNameById.get(b.staff_id) : undefined,
+      paymentsByBill.get(b.id) ?? []
     )
   );
 }
@@ -520,6 +521,8 @@ export interface CheckoutPaymentInput {
   amount: number;
   tendered: number | null;
   changeAmount: number | null;
+  // The shop UPI ID picked on the counter (UPI payments only).
+  upiAccount?: string | null;
 }
 
 export async function checkout(input: {
@@ -560,6 +563,7 @@ export async function checkout(input: {
       amount: p.amount,
       tendered: p.tendered,
       change_amount: p.changeAmount,
+      upi_account: p.method === 'UPI' ? p.upiAccount || null : null,
     })),
     p_notes: input.notes,
     // Omitted (not null) when off, so terminals keep working against a
@@ -569,7 +573,10 @@ export async function checkout(input: {
   if (error) throw new Error(error.message);
 
   const bill = data as DbPosBill;
-  const { data: items, error: iErr } = await supabase.from('pos_bill_items').select('*').eq('bill_id', bill.id);
+  const [{ data: items, error: iErr }, { data: pays }] = await Promise.all([
+    supabase.from('pos_bill_items').select('*').eq('bill_id', bill.id),
+    supabase.from('pos_payment_transactions').select('*').eq('bill_id', bill.id),
+  ]);
   if (iErr) throw new Error(iErr.message);
 
   let customer: DbPosCustomer | undefined;
@@ -579,7 +586,7 @@ export async function checkout(input: {
   }
   const staffName = await fetchStaffName(bill.staff_id);
 
-  return mapBillToOrder(bill, (items || []) as DbPosBillItem[], customer, staffName);
+  return mapBillToOrder(bill, (items || []) as DbPosBillItem[], customer, staffName, (pays || []) as DbPosPaymentTransaction[]);
 }
 
 async function fetchStaffName(staffId: string | null): Promise<string | undefined> {
@@ -589,9 +596,10 @@ async function fetchStaffName(staffId: string | null): Promise<string | undefine
 }
 
 async function fetchOrderByBillId(billId: string): Promise<Order> {
-  const [{ data: bill, error: bErr }, { data: items, error: iErr }] = await Promise.all([
+  const [{ data: bill, error: bErr }, { data: items, error: iErr }, { data: pays }] = await Promise.all([
     supabase.from('pos_bills').select('*').eq('id', billId).single(),
     supabase.from('pos_bill_items').select('*').eq('bill_id', billId),
+    supabase.from('pos_payment_transactions').select('*').eq('bill_id', billId),
   ]);
   if (bErr) throw new Error(bErr.message);
   if (iErr) throw new Error(iErr.message);
@@ -603,7 +611,7 @@ async function fetchOrderByBillId(billId: string): Promise<Order> {
   }
   const staffName = await fetchStaffName(bill.staff_id);
 
-  return mapBillToOrder(bill as DbPosBill, (items || []) as DbPosBillItem[], customer, staffName);
+  return mapBillToOrder(bill as DbPosBill, (items || []) as DbPosBillItem[], customer, staffName, (pays || []) as DbPosPaymentTransaction[]);
 }
 
 export async function voidBill(billId: string, staffId: string | null, reason: string): Promise<Order> {
@@ -687,40 +695,54 @@ export async function fetchInventoryLogs(): Promise<InventoryLog[]> {
   }));
 }
 
-export async function fetchSettings(): Promise<CommerceSettings> {
-  const [{ data: posSettings }, { data: invoiceSettings }, { data: brandSettings }] = await Promise.all([
-    supabase.from('pos_settings').select('*').limit(1).maybeSingle(),
-    supabase.from('invoice_settings').select('*').limit(1).maybeSingle(),
-    supabase.from('brand_settings').select('*').limit(1).maybeSingle(),
-  ]);
-
-  const pos = posSettings as DbPosSettings | null;
-  const invoice = invoiceSettings as DbInvoiceSettings | null;
-  const brand = brandSettings as DbBrandSettings | null;
+// Shop settings (pos_settings) plus the bill details - billing's own copy
+// of everything printed on a bill. Until a bill detail is saved, the shop's
+// identity is read from the website's Invoice settings.
+export function settingsFromDb(
+  pos: DbPosSettings | null,
+  invoice: Partial<DbInvoiceSettings> | null,
+  brand: Partial<DbBrandSettings> | null
+): CommerceSettings {
+  const bill = billDetailsFromDb(pos?.bill_details, {
+    ...(invoice || {}),
+    brand_name: invoice?.brand_name || brand?.site_name || undefined,
+  });
+  const num = (v: unknown, fallback: number) => {
+    const n = Number(v);
+    return v !== null && v !== undefined && v !== '' && Number.isFinite(n) ? n : fallback;
+  };
 
   return {
-    storeName: brand?.site_name || 'STUDIO DENY',
-    brand: invoice?.brand_name || 'STUDIO DENY',
-    tagline: invoice?.tagline || '',
-    address: invoice?.address || '',
-    cityState: '',
+    storeName: bill.companyName,
+    brand: bill.companyName,
+    tagline: bill.tagline,
+    address: bill.address,
+    cityState: bill.cityState,
     country: 'India',
-    phone: invoice?.phone || brand?.contact_phone || '',
-    email: invoice?.email || brand?.contact_email || '',
+    phone: bill.phone,
+    email: bill.email,
     website: 'studiodeny.com',
-    gstin: invoice?.gstin || '',
-    pan: '',
-    invoicePrefix: pos?.invoice_prefix || 'SD',
-    startingInvoiceNumber: 1000250,
+    gstin: bill.gstin,
+    pan: bill.pan,
+    invoicePrefix: pos?.invoice_prefix || 'SDS',
+    webInvoicePrefix: pos?.web_invoice_prefix || 'SDW',
+    startingInvoiceNumber: 1,
     currency: pos?.currency || 'INR',
-    taxRate: pos?.tax_rate || 0,
-    taxThreshold: pos?.tax_threshold ?? 2599,
-    taxRateLow: pos?.tax_rate_low ?? 5,
-    taxRateHigh: pos?.tax_rate_high ?? 18,
-    shippingFlatRate: pos?.shipping_flat_rate || 0,
-    freeShippingThreshold: pos?.free_shipping_threshold || 0,
+    taxRate: num(pos?.tax_rate, 0),
+    // A missing settings row means no GST until the owner sets a slab.
+    taxThreshold: num(pos?.tax_threshold, 2599),
+    taxRateLow: num(pos?.tax_rate_low, 0),
+    taxRateHigh: num(pos?.tax_rate_high, 0),
+    shippingFlatRate: num(pos?.shipping_flat_rate, 0),
+    freeShippingThreshold: num(pos?.free_shipping_threshold, 0),
+    vipSpendThreshold: num(pos?.vip_spend_threshold, 40000),
+    lowStockThreshold: num(pos?.low_stock_threshold, 5),
+    defaultDiscountPct: num(pos?.default_discount_pct, 0),
+    paperWidth: pos?.paper_width === '58MM' ? '58MM' : '80MM',
+    autoPrint: pos?.auto_print ?? true,
+    bill,
     printer: {
-      name: pos?.printer_name || 'Thermal POS-80',
+      name: pos?.printer_name || '',
       status: pos?.last_test_print ? 'ONLINE' : 'OFFLINE',
       connection: pos?.printer_connection || 'USB',
       lastTestPrint: pos?.last_test_print || undefined,
@@ -728,7 +750,20 @@ export async function fetchSettings(): Promise<CommerceSettings> {
   };
 }
 
-export async function saveSettings(updates: {
+export async function fetchSettings(): Promise<CommerceSettings> {
+  const [{ data: posSettings }, { data: invoiceSettings }, { data: brandSettings }] = await Promise.all([
+    supabase.from('pos_settings').select('*').limit(1).maybeSingle(),
+    supabase.from('invoice_settings').select('*').limit(1).maybeSingle(),
+    supabase.from('brand_settings').select('*').limit(1).maybeSingle(),
+  ]);
+  return settingsFromDb(
+    posSettings as DbPosSettings | null,
+    invoiceSettings as DbInvoiceSettings | null,
+    brandSettings as DbBrandSettings | null
+  );
+}
+
+export interface SettingsUpdate {
   taxRate?: number;
   taxThreshold?: number;
   taxRateLow?: number;
@@ -737,9 +772,18 @@ export async function saveSettings(updates: {
   freeShippingThreshold?: number;
   currency?: string;
   invoicePrefix?: string;
+  webInvoicePrefix?: string;
   printerName?: string;
   printerConnection?: 'WIFI' | 'USB' | 'ETHERNET';
-}): Promise<void> {
+  vipSpendThreshold?: number;
+  lowStockThreshold?: number;
+  defaultDiscountPct?: number;
+  paperWidth?: '80MM' | '58MM';
+  autoPrint?: boolean;
+  bill?: CommerceSettings['bill'];
+}
+
+export async function saveSettings(updates: SettingsUpdate): Promise<void> {
   const { data: existing } = await supabase.from('pos_settings').select('id').limit(1).maybeSingle();
   const payload: Record<string, unknown> = {
     tax_rate: updates.taxRate,
@@ -750,8 +794,16 @@ export async function saveSettings(updates: {
     free_shipping_threshold: updates.freeShippingThreshold,
     currency: updates.currency,
     invoice_prefix: updates.invoicePrefix,
+    web_invoice_prefix: updates.webInvoicePrefix,
     printer_name: updates.printerName,
     printer_connection: updates.printerConnection,
+    vip_spend_threshold: updates.vipSpendThreshold,
+    low_stock_threshold: updates.lowStockThreshold,
+    default_discount_pct: updates.defaultDiscountPct,
+    paper_width: updates.paperWidth,
+    auto_print: updates.autoPrint,
+    bill_details: updates.bill ? billDetailsToDb(updates.bill) : undefined,
+    updated_at: new Date().toISOString(),
   };
   Object.keys(payload).forEach((k) => payload[k] === undefined && delete payload[k]);
 
