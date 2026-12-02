@@ -1,9 +1,19 @@
 import JsBarcode from 'jsbarcode';
 import { variantLabel } from './singleItem';
 import { formatINR } from './formatters';
-import { billQrSvg } from './billQr';
+import { billPageUrl, billQrSvg, textQrSvg } from './billQr';
+import { BILL_DEFAULTS } from '../api/shop';
+
+// The 80 mm (or 58 mm) slip and the A4 tax invoice are each built as one
+// HTML document by one function, used for printing and for the page the
+// bill's QR code opens - so the screen and the paper always match. Every
+// line of shop text comes from Settings (Business profile + Bill details);
+// a line left empty there is not printed.
 
 export interface PrintableReceiptData {
+  // The saved bill's id: its QR code opens this bill online. Without it
+  // (the printer test) the QR carries the bill as text.
+  billId?: string;
   orderNumber: string;
   createdAt: string;
   customerName: string;
@@ -40,11 +50,65 @@ export interface PrintableReceiptData {
   changeAmount?: number;
   storeSettings?: {
     storeName?: string;
+    tagline?: string;
     address?: string;
     cityState?: string;
+    phone?: string;
+    email?: string;
     gstin?: string;
     pan?: string;
     taxRate?: number;
+    placeOfSupply?: string;
+    registerLabel?: string;
+    hsnCode?: string;
+    thankYou?: string;
+    footer?: string;
+    qrLabel?: string;
+    invoiceTitle?: string;
+    terms?: string;
+    signatory?: string;
+    showQr?: boolean;
+    showBarcode?: boolean;
+    paperWidth?: '80MM' | '58MM';
+  };
+}
+
+// Shop text is typed in Settings, so it is escaped before going into HTML.
+function esc(v: unknown): string {
+  return String(v ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+// The shop's lines with what Studio Deny bills have always printed when a
+// line was never set (undefined); a line set to '' is left off.
+function shopLines(data: PrintableReceiptData) {
+  const st = data.storeSettings || {};
+  const pick = (v: string | undefined, fallback: string) => (v === undefined ? fallback : v);
+  return {
+    storeName: st.storeName || BILL_DEFAULTS.companyName,
+    tagline: pick(st.tagline, BILL_DEFAULTS.tagline),
+    address: st.address || '',
+    cityState: st.cityState || '',
+    phone: st.phone || '',
+    email: st.email || '',
+    gstin: st.gstin || '',
+    pan: st.pan || '',
+    taxRate: st.taxRate ?? 0,
+    placeOfSupply: pick(st.placeOfSupply, BILL_DEFAULTS.placeOfSupply),
+    registerLabel: pick(st.registerLabel, BILL_DEFAULTS.registerLabel),
+    hsnCode: pick(st.hsnCode, BILL_DEFAULTS.hsnCode),
+    thankYou: pick(st.thankYou, BILL_DEFAULTS.thankYou),
+    footer: pick(st.footer, BILL_DEFAULTS.footer),
+    qrLabel: pick(st.qrLabel, BILL_DEFAULTS.qrLabel),
+    invoiceTitle: pick(st.invoiceTitle, BILL_DEFAULTS.invoiceTitle),
+    terms: pick(st.terms, BILL_DEFAULTS.terms),
+    signatory: pick(st.signatory, BILL_DEFAULTS.signatory),
+    showQr: st.showQr !== false,
+    showBarcode: st.showBarcode !== false,
+    narrow: st.paperWidth === '58MM',
   };
 }
 
@@ -52,9 +116,8 @@ export interface PrintableReceiptData {
  * Generates a real, scannable CODE128 barcode as inline SVG markup for the
  * given code (encodes the actual order number - not a decorative pattern).
  */
-function getVectorBarcodeSvg(code: string): string {
+function getVectorBarcodeSvg(code: string, displayWidth = 180): string {
   const svgEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  const displayWidth = 180;
   const displayHeight = 32;
   try {
     JsBarcode(svgEl, code, {
@@ -91,32 +154,33 @@ function getVectorBarcodeSvg(code: string): string {
   `;
 }
 
-// Full-bill QR for printed receipts/invoices (see utils/billQr.ts).
-function getBillQrHtml(data: PrintableReceiptData, sizePx: number): string {
-  const svg = billQrSvg(
-    {
-      ...data,
-      taxRate: data.storeSettings?.taxRate,
-      storeName: data.storeSettings?.storeName,
-      gstin: data.storeSettings?.gstin,
-    },
-    sizePx
-  );
+// The bill's QR (see utils/billQr.ts): opens this bill's page; for the
+// printer test (no bill id) it carries the bill as text.
+function getBillQrHtml(data: PrintableReceiptData, sizePx: number, kind: 'slip' | 'a4'): string {
+  const shop = shopLines(data);
+  if (!shop.showQr) return '';
+  const svg = data.billId
+    ? textQrSvg(billPageUrl(data.billId, kind), sizePx)
+    : billQrSvg(
+        {
+          ...data,
+          taxRate: data.storeSettings?.taxRate,
+          storeName: data.storeSettings?.storeName,
+          gstin: data.storeSettings?.gstin,
+        },
+        sizePx
+      );
   if (!svg) return '';
   return `
     <div style="text-align: center; margin: 6px 0 2px;">
       <div style="display: inline-block;">${svg}</div>
-      <div style="font-family: monospace; font-size: 9px; color: #333333; text-transform: uppercase;">Scan for full bill</div>
+      ${shop.qrLabel ? `<div style="font-family: monospace; font-size: 9px; color: #333333; text-transform: uppercase;">${esc(shop.qrLabel)}</div>` : ''}
     </div>
   `;
 }
 
-/**
- * 1. 80mm THERMAL RECEIPT PRINTER ENGINE
- * Optimized for standard 80mm POS Roll Thermal Printers (Epson, Star, Munbyn, POS-80)
- * Also renders cleanly when printed or saved as PDF without any dashed boxes or color fringing.
- */
-export function printThermalReceipt(data: PrintableReceiptData): Promise<boolean> {
+// Prints one finished HTML document through a hidden frame.
+function printHtmlDocument(html: string): Promise<boolean> {
   return new Promise((resolve) => {
     const iframe = document.createElement('iframe');
     iframe.style.position = 'fixed';
@@ -135,12 +199,55 @@ export function printThermalReceipt(data: PrintableReceiptData): Promise<boolean
       return;
     }
 
+    doc.open();
+    doc.write(html);
+    doc.close();
+
+    // Trigger print
+    setTimeout(() => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+        resolve(true);
+      } catch (err) {
+        console.error('Iframe print error:', err);
+        window.print();
+        resolve(true);
+      } finally {
+        setTimeout(() => {
+          if (document.body.contains(iframe)) {
+            document.body.removeChild(iframe);
+          }
+        }, 3000);
+      }
+    }, 250);
+  });
+}
+
+/**
+ * 1. 80mm THERMAL RECEIPT PRINTER ENGINE
+ * Optimized for standard 80mm POS Roll Thermal Printers (Epson, Star, Munbyn, POS-80)
+ * Also renders cleanly when printed or saved as PDF without any dashed boxes or color fringing.
+ */
+export function printThermalReceipt(data: PrintableReceiptData): Promise<boolean> {
+  return printHtmlDocument(thermalReceiptHtml(data));
+}
+
+export function thermalReceiptHtml(data: PrintableReceiptData): string {
+    const shop = shopLines(data);
+    // 58 mm paper: the same slip, narrower, with slightly smaller type.
+    const pageWidth = shop.narrow ? 58 : 80;
+    const slipWidth = shop.narrow ? 50 : 72;
+    const zoom = shop.narrow ? 0.86 : 1;
+    const codeWidth = shop.narrow ? 150 : 180;
+    const qrSize = shop.narrow ? 140 : 180;
+
     const itemsHtml = data.items
       .map(
         (item) => `
         <div class="item-row">
           <div class="item-info">
-            <div class="item-name">${item.name}</div>
+            <div class="item-name">${esc(item.name)}</div>
             <div class="item-meta">${variantLabel(item.size, item.color) ? variantLabel(item.size, item.color) + ' ' : ''}× ${item.quantity} @ ${formatINR(item.unitPrice)}</div>
           </div>
           <div class="item-total">${formatINR(item.total)}</div>
@@ -155,7 +262,7 @@ export function printThermalReceipt(data: PrintableReceiptData): Promise<boolean
             .map(
               (s) => `
           <div class="flex justify-between meta-line">
-            <span class="label">${s.method}:</span>
+            <span class="label">${esc(s.method)}:</span>
             <span class="font-bold">${formatINR(s.amount)}</span>
           </div>
         `
@@ -163,7 +270,7 @@ export function printThermalReceipt(data: PrintableReceiptData): Promise<boolean
             .join('')
         : `
           <div class="flex justify-between meta-line">
-            <span class="label">${data.paymentMethod}:</span>
+            <span class="label">${esc(data.paymentMethod)}:</span>
             <span class="font-bold">${formatINR(data.grandTotal)}</span>
           </div>
         `;
@@ -178,16 +285,16 @@ export function printThermalReceipt(data: PrintableReceiptData): Promise<boolean
       `
         : '';
 
-    doc.open();
-    doc.write(`
+    return `
       <!DOCTYPE html>
       <html>
         <head>
           <meta charset="utf-8">
-          <title>Receipt - ${data.orderNumber}</title>
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>Receipt - ${esc(data.orderNumber)}</title>
           <style>
             @page {
-              size: 80mm auto;
+              size: ${pageWidth}mm auto;
               margin: 0;
             }
             * {
@@ -196,7 +303,8 @@ export function printThermalReceipt(data: PrintableReceiptData): Promise<boolean
               padding: 0;
             }
             html, body {
-              width: 80mm;
+              width: ${pageWidth}mm;
+              max-width: 100%;
               margin: 0 auto;
               padding: 0;
               background: #ffffff !important;
@@ -212,8 +320,9 @@ export function printThermalReceipt(data: PrintableReceiptData): Promise<boolean
               padding: 4mm 0 8mm;
             }
             .receipt {
-              width: 72mm;
-              max-width: 74mm;
+              width: ${slipWidth}mm;
+              max-width: ${slipWidth + 2}mm;
+              zoom: ${zoom};
               margin: 0 auto;
               padding: 0 1mm;
               background: #ffffff;
@@ -342,10 +451,12 @@ export function printThermalReceipt(data: PrintableReceiptData): Promise<boolean
           <div class="receipt">
             <!-- Brand Header -->
             <div class="text-center">
-              <div class="brand-title">${data.storeSettings?.storeName || 'STUDIO DENY'}</div>
-              <div class="brand-subtitle">HIGH-CLASS STREETWEAR FLAGSHIP</div>
-              ${data.storeSettings?.address ? `<div class="store-address">${data.storeSettings.address}</div>` : ''}
-              ${data.storeSettings?.gstin ? `<div class="store-address">GSTIN: ${data.storeSettings.gstin}</div>` : ''}
+              <div class="brand-title">${esc(shop.storeName)}</div>
+              ${shop.tagline ? `<div class="brand-subtitle">${esc(shop.tagline)}</div>` : ''}
+              ${shop.address ? `<div class="store-address">${esc(shop.address)}</div>` : ''}
+              ${shop.cityState ? `<div class="store-address">${esc(shop.cityState)}</div>` : ''}
+              ${shop.phone || shop.email ? `<div class="store-address">${[shop.phone, shop.email].filter(Boolean).map(esc).join(' · ')}</div>` : ''}
+              ${shop.gstin ? `<div class="store-address">GSTIN: ${esc(shop.gstin)}</div>` : ''}
             </div>
 
             <div class="divider"></div>
@@ -353,22 +464,22 @@ export function printThermalReceipt(data: PrintableReceiptData): Promise<boolean
             <!-- Receipt Metadata -->
             <div class="meta-line flex justify-between">
               <span class="label">INVOICE #:</span>
-              <span class="font-bold">${data.orderNumber}</span>
+              <span class="font-bold">${esc(data.orderNumber)}</span>
             </div>
             <div class="meta-line flex justify-between">
               <span class="label">TIMESTAMP:</span>
-              <span>${data.createdAt}</span>
+              <span>${esc(data.createdAt)}</span>
             </div>
             <div class="meta-line flex justify-between">
               <span class="label">PATRON:</span>
-              <span class="font-bold">${data.customerName}</span>
+              <span class="font-bold">${esc(data.customerName)}</span>
             </div>
             ${
               data.customerPhone
                 ? `
             <div class="meta-line flex justify-between">
               <span class="label">PHONE:</span>
-              <span>${data.customerPhone}</span>
+              <span>${esc(data.customerPhone)}</span>
             </div>
             `
                 : ''
@@ -378,7 +489,7 @@ export function printThermalReceipt(data: PrintableReceiptData): Promise<boolean
                 ? `
             <div class="meta-line flex justify-between">
               <span class="label">CUST GSTIN:</span>
-              <span class="font-bold">${data.customerGstin}</span>
+              <span class="font-bold">${esc(data.customerGstin)}</span>
             </div>
             `
                 : ''
@@ -403,14 +514,14 @@ export function printThermalReceipt(data: PrintableReceiptData): Promise<boolean
                 data.discount > 0
                   ? `
               <div class="meta-line flex justify-between">
-                <span class="label">DISCOUNT${data.discountReason ? ` (${data.discountReason})` : ''}:</span>
+                <span class="label">DISCOUNT${data.discountReason ? ` (${esc(data.discountReason)})` : ''}:</span>
                 <span class="font-bold">-${formatINR(data.discount)}</span>
               </div>
               `
                   : ''
               }
               <div class="meta-line flex justify-between">
-                <span class="label">GST (${data.storeSettings?.taxRate ?? 0}%):</span>
+                <span class="label">GST (${shop.taxRate}%):</span>
                 <span>${formatINR(data.taxAmount)}</span>
               </div>
               <div class="grand-total flex justify-between">
@@ -428,37 +539,18 @@ export function printThermalReceipt(data: PrintableReceiptData): Promise<boolean
               ${changeHtml}
             </div>
 
+            ${shop.thankYou ? `<div class="policy-footer" style="margin-top: 8px; font-size: 9px; font-weight: 700; color: #000000;">${esc(shop.thankYou)}</div>` : ''}
+
             <!-- Authentic Vector Barcode -->
             <div class="barcode-wrap">
-              ${getVectorBarcodeSvg(data.orderNumber)}
-              ${getBillQrHtml(data, 180)}
-              <div class="policy-footer">ALL SALES FINAL ON CAPSULE RELEASES · DENY POS TERMINAL #01</div>
+              ${shop.showBarcode ? getVectorBarcodeSvg(data.orderNumber, codeWidth) : ''}
+              ${getBillQrHtml(data, qrSize, 'slip')}
+              ${shop.footer ? `<div class="policy-footer">${esc(shop.footer)}</div>` : ''}
             </div>
           </div>
         </body>
       </html>
-    `);
-    doc.close();
-
-    // Trigger print
-    setTimeout(() => {
-      try {
-        iframe.contentWindow?.focus();
-        iframe.contentWindow?.print();
-        resolve(true);
-      } catch (err) {
-        console.error('Iframe print error:', err);
-        window.print();
-        resolve(true);
-      } finally {
-        setTimeout(() => {
-          if (document.body.contains(iframe)) {
-            document.body.removeChild(iframe);
-          }
-        }, 3000);
-      }
-    }, 250);
-  });
+    `;
 }
 
 /**
@@ -468,36 +560,25 @@ export function printThermalReceipt(data: PrintableReceiptData): Promise<boolean
  * tables, HSN codes, authorized signatory, and clean margins.
  */
 export function printTaxInvoice(data: PrintableReceiptData): Promise<boolean> {
-  return new Promise((resolve) => {
-    const iframe = document.createElement('iframe');
-    iframe.style.position = 'fixed';
-    iframe.style.right = '0';
-    iframe.style.bottom = '0';
-    iframe.style.width = '0';
-    iframe.style.height = '0';
-    iframe.style.border = '0';
-    iframe.style.visibility = 'hidden';
-    document.body.appendChild(iframe);
+  return printHtmlDocument(taxInvoiceHtml(data));
+}
 
-    const doc = iframe.contentWindow?.document;
-    if (!doc) {
-      document.body.removeChild(iframe);
-      resolve(false);
-      return;
-    }
+export function taxInvoiceHtml(data: PrintableReceiptData): string {
+    const shop = shopLines(data);
+    const termLines = shop.terms.split('\n').map((l) => l.trim()).filter(Boolean);
 
     const itemsRows = data.items
       .map(
         (item, index) => `
         <tr style="border-bottom: 1px solid #E5E5E7;">
           <td style="padding: 10px 8px; font-weight: 600; color: #0A0A0A;">
-            ${index + 1}. ${item.name}
+            ${index + 1}. ${esc(item.name)}
           </td>
           <td style="padding: 10px 8px; font-size: 11px; color: #555555;">
             ${variantLabel(item.size, item.color) || '—'}
           </td>
           <td style="padding: 10px 8px; font-size: 11px; color: #777777;">
-            6109.10
+            ${esc(shop.hsnCode) || '—'}
           </td>
           <td style="padding: 10px 8px; text-align: center; font-weight: 600;">
             ${item.quantity}
@@ -513,13 +594,13 @@ export function printTaxInvoice(data: PrintableReceiptData): Promise<boolean> {
       )
       .join('');
 
-    doc.open();
-    doc.write(`
+    return `
       <!DOCTYPE html>
       <html>
         <head>
           <meta charset="utf-8">
-          <title>Tax Invoice - ${data.orderNumber}</title>
+          <meta name="viewport" content="width=860">
+          <title>Tax Invoice - ${esc(data.orderNumber)}</title>
           <style>
             @page {
               size: A4 portrait;
@@ -685,26 +766,27 @@ export function printTaxInvoice(data: PrintableReceiptData): Promise<boolean> {
             <!-- Header -->
             <div class="header-flex">
               <div>
-                <div class="brand-name">${data.storeSettings?.storeName || 'STUDIO DENY'}</div>
-                <div class="brand-sub">HIGH-CLASS STREETWEAR FLAGSHIP</div>
+                <div class="brand-name">${esc(shop.storeName)}</div>
+                ${shop.tagline ? `<div class="brand-sub">${esc(shop.tagline)}</div>` : ''}
                 <div class="store-info">
-                  ${data.storeSettings?.address ? `<div>${data.storeSettings.address}</div>` : ''}
-                  ${data.storeSettings?.cityState ? `<div>${data.storeSettings.cityState}</div>` : ''}
+                  ${shop.address ? `<div>${esc(shop.address)}</div>` : ''}
+                  ${shop.cityState ? `<div>${esc(shop.cityState)}</div>` : ''}
+                  ${shop.phone || shop.email ? `<div>${[shop.phone, shop.email].filter(Boolean).map(esc).join(' · ')}</div>` : ''}
                   ${
-                    data.storeSettings?.gstin || data.storeSettings?.pan
-                      ? `<div>${data.storeSettings?.gstin ? `GSTIN: ${data.storeSettings.gstin}` : ''}${
-                          data.storeSettings?.gstin && data.storeSettings?.pan ? ' · ' : ''
-                        }${data.storeSettings?.pan ? `PAN: ${data.storeSettings.pan}` : ''}</div>`
+                    shop.gstin || shop.pan
+                      ? `<div>${shop.gstin ? `GSTIN: ${esc(shop.gstin)}` : ''}${shop.gstin && shop.pan ? ' · ' : ''}${
+                          shop.pan ? `PAN: ${esc(shop.pan)}` : ''
+                        }</div>`
                       : ''
                   }
                 </div>
               </div>
 
               <div style="text-align: right;">
-                <div class="invoice-badge">TAX INVOICE</div>
-                <div class="invoice-number">${data.orderNumber}</div>
-                <div class="invoice-date">Date: ${data.createdAt}</div>
-                <div class="invoice-date">POS Register #01</div>
+                ${shop.invoiceTitle ? `<div class="invoice-badge">${esc(shop.invoiceTitle)}</div>` : ''}
+                <div class="invoice-number">${esc(data.orderNumber)}</div>
+                <div class="invoice-date">Date: ${esc(data.createdAt)}</div>
+                ${shop.registerLabel ? `<div class="invoice-date">${esc(shop.registerLabel)}</div>` : ''}
               </div>
             </div>
 
@@ -712,16 +794,16 @@ export function printTaxInvoice(data: PrintableReceiptData): Promise<boolean> {
             <div class="grid-2">
               <div class="info-card">
                 <div class="card-title">BILLED TO (PATRON)</div>
-                <div class="card-name">${data.customerName}</div>
-                <div class="card-detail">Phone: ${data.customerPhone || 'N/A'}</div>
-                <div class="card-detail">Email: ${data.customerEmail || 'walkin@studiodeny.com'}</div>
-                ${data.customerGstin ? `<div class="card-detail"><b>GSTIN: ${data.customerGstin}</b></div>` : ''}
-                <div class="card-detail">Place of Supply: Andhra Pradesh (37)</div>
+                <div class="card-name">${esc(data.customerName)}</div>
+                <div class="card-detail">Phone: ${esc(data.customerPhone || 'N/A')}</div>
+                <div class="card-detail">Email: ${esc(data.customerEmail || 'walkin@studiodeny.com')}</div>
+                ${data.customerGstin ? `<div class="card-detail"><b>GSTIN: ${esc(data.customerGstin)}</b></div>` : ''}
+                ${shop.placeOfSupply ? `<div class="card-detail">Place of Supply: ${esc(shop.placeOfSupply)}</div>` : ''}
               </div>
 
               <div class="info-card">
                 <div class="card-title">PAYMENT & SETTLEMENT</div>
-                <div class="card-name" style="color: #0A0A0A;">${data.paymentMethod}</div>
+                <div class="card-name" style="color: #0A0A0A;">${esc(data.paymentMethod)}</div>
                 <div class="card-detail">Status: PAID IN FULL</div>
                 <div class="card-detail">Tender: ${
                   data.paymentSplits && data.paymentSplits.length > 0
@@ -764,18 +846,18 @@ export function printTaxInvoice(data: PrintableReceiptData): Promise<boolean> {
                   data.discount > 0
                     ? `
                 <div class="ledger-row" style="color: #059669;">
-                  <span>Discount${data.discountReason ? ` (${data.discountReason})` : ''}:</span>
+                  <span>Discount${data.discountReason ? ` (${esc(data.discountReason)})` : ''}:</span>
                   <span style="font-weight: 700;">-${formatINR(data.discount)}</span>
                 </div>
                 `
                     : ''
                 }
                 <div class="ledger-row">
-                  <span>CGST (${(data.storeSettings?.taxRate ?? 0) / 2}%):</span>
+                  <span>CGST (${shop.taxRate / 2}%):</span>
                   <span>${formatINR(data.taxAmount / 2)}</span>
                 </div>
                 <div class="ledger-row">
-                  <span>SGST (${(data.storeSettings?.taxRate ?? 0) / 2}%):</span>
+                  <span>SGST (${shop.taxRate / 2}%):</span>
                   <span>${formatINR(data.taxAmount / 2)}</span>
                 </div>
                 <div class="ledger-row total">
@@ -788,46 +870,25 @@ export function printTaxInvoice(data: PrintableReceiptData): Promise<boolean> {
             <!-- Footer Notes & Signature -->
             <div class="footer-notes">
               <div style="max-width: 440px;">
-                <div style="font-weight: 700; text-transform: uppercase; margin-bottom: 2px;">TERMS & CONDITIONS:</div>
-                <div>1. All sales final on limited capsule garments. Returns accepted within 7 days in unworn condition with tags.</div>
-                <div>2. This is a computer-generated GST tax invoice issued by Studio Deny POS Terminal.</div>
+                ${termLines.length > 0 ? '<div style="font-weight: 700; text-transform: uppercase; margin-bottom: 2px;">TERMS & CONDITIONS:</div>' : ''}
+                ${termLines.map((line) => `<div>${esc(line)}</div>`).join('')}
+                ${shop.thankYou ? `<div style="margin-top: 6px; font-weight: 700; color: #0A0A0A;">${esc(shop.thankYou)}</div>` : ''}
                 <div style="margin-top: 8px; display: flex; align-items: center; gap: 16px;">
-                  ${getVectorBarcodeSvg(data.orderNumber)}
-                  ${getBillQrHtml(data, 110)}
+                  ${shop.showBarcode ? getVectorBarcodeSvg(data.orderNumber) : ''}
+                  ${getBillQrHtml(data, 110, 'a4')}
                 </div>
               </div>
 
               <div style="text-align: right;">
                 <div style="height: 48px;"></div>
                 <div class="signature-box">
-                  FOR STUDIO DENY<br>
-                  <span style="font-size: 9px; font-weight: 400; color: #666666;">Authorized Signatory</span>
+                  FOR ${esc(shop.storeName.toUpperCase())}<br>
+                  ${shop.signatory ? `<span style="font-size: 9px; font-weight: 400; color: #666666;">${esc(shop.signatory)}</span>` : ''}
                 </div>
               </div>
             </div>
           </div>
         </body>
       </html>
-    `);
-    doc.close();
-
-    // Trigger print
-    setTimeout(() => {
-      try {
-        iframe.contentWindow?.focus();
-        iframe.contentWindow?.print();
-        resolve(true);
-      } catch (err) {
-        console.error('Iframe print error:', err);
-        window.print();
-        resolve(true);
-      } finally {
-        setTimeout(() => {
-          if (document.body.contains(iframe)) {
-            document.body.removeChild(iframe);
-          }
-        }, 3000);
-      }
-    }, 250);
-  });
+    `;
 }

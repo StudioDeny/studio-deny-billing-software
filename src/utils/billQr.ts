@@ -1,8 +1,55 @@
 import QRCode from 'qrcode';
 
-// Everything on the bill, as plain text, so any phone camera shows the full
-// bill offline - no app, no login, no network. ASCII only ("Rs" not the
-// rupee sign) keeps the QR small enough to scan off an 80mm thermal slip.
+// The QR code on every bill opens that bill as a web page - the same
+// document that was printed (same layout and lines), at
+//   <app address>/bill/<bill id>?k=slip   80 mm slip
+//   <app address>/bill/<bill id>?k=a4     A4 tax invoice
+// No sign-in; the phone that scans it needs internet. The app address is
+// VITE_PUBLIC_APP_URL when set, otherwise wherever the app is running when
+// the bill is printed.
+export type BillPrintKind = 'slip' | 'a4';
+
+export function publicAppUrl(): string {
+  const configured = ((import.meta.env.VITE_PUBLIC_APP_URL as string | undefined) || '').trim().replace(/\/+$/, '');
+  return configured || window.location.origin;
+}
+
+export function billPageUrl(billId: string, kind: BillPrintKind): string {
+  return `${publicAppUrl()}/bill/${encodeURIComponent(billId)}?k=${kind}`;
+}
+
+// QR as inline SVG markup (synchronous, so it drops straight into the
+// printed bill's HTML). null when the text is too long for a QR that still
+// scans off thermal paper.
+function qrSvg(text: string, sizePx: number, level: 'L' | 'M'): string | null {
+  const qr = QRCode.create(text, { errorCorrectionLevel: level });
+  if (qr.version > 20) return null; // beyond this, thermal-printed modules get too small to scan
+  const n = qr.modules.size;
+  const quiet = 2;
+  let path = '';
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      if (qr.modules.get(x, y)) path += `M${x + quiet},${y + quiet}h1v1h-1z`;
+    }
+  }
+  const dim = n + quiet * 2;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dim} ${dim}" width="${sizePx}" height="${sizePx}" shape-rendering="crispEdges"><rect width="${dim}" height="${dim}" fill="#ffffff"/><path d="${path}" fill="#000000"/></svg>`;
+}
+
+// Any short text as a QR - the bill page link, or the UPI pay link on the
+// billing counter. Error correction M: a short link leaves room for it, so
+// a slightly smudged thermal print still scans.
+export function textQrSvg(text: string, sizePx: number): string {
+  try {
+    return qrSvg(text, sizePx, 'M') || '';
+  } catch {
+    return '';
+  }
+}
+
+// Without a bill id (the printer's test print) the QR carries the bill as
+// plain text instead. ASCII only ("Rs" not the rupee sign) keeps the QR
+// small enough to scan off an 80mm thermal slip.
 export interface BillQrInput {
   orderNumber: string;
   createdAt: string;
@@ -72,24 +119,13 @@ export function billQrText(b: BillQrInput, maxItems = b.items.length): string {
   return lines.join('\n');
 }
 
-// Builds the QR as inline SVG markup (synchronously, so it drops straight
-// into the printed receipt HTML). A very long bill that won't fit a
-// scannable QR drops items from the tail and says so, never the totals.
+// Text QR. A very long bill that won't fit a scannable QR drops items from
+// the tail and says so, never the totals.
 export function billQrSvg(b: BillQrInput, sizePx: number): string {
   for (let maxItems = b.items.length; maxItems >= 0; maxItems--) {
     try {
-      const qr = QRCode.create(billQrText(b, maxItems), { errorCorrectionLevel: 'L' });
-      if (qr.version > 20) continue; // beyond this, thermal-printed modules get too small to scan
-      const n = qr.modules.size;
-      const quiet = 2;
-      let path = '';
-      for (let y = 0; y < n; y++) {
-        for (let x = 0; x < n; x++) {
-          if (qr.modules.get(x, y)) path += `M${x + quiet},${y + quiet}h1v1h-1z`;
-        }
-      }
-      const dim = n + quiet * 2;
-      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dim} ${dim}" width="${sizePx}" height="${sizePx}" shape-rendering="crispEdges"><rect width="${dim}" height="${dim}" fill="#ffffff"/><path d="${path}" fill="#000000"/></svg>`;
+      const svg = qrSvg(billQrText(b, maxItems), sizePx, 'L');
+      if (svg) return svg;
     } catch {
       // Too much data for any QR version - try with fewer items.
     }
