@@ -31,6 +31,9 @@ import { SalesAuditPage } from './pages/audit/SalesAuditPage';
 // MONTHLY BILLS (invoice + report download)
 import { MonthlyBillsPage } from './pages/monthly/MonthlyBillsPage';
 
+// PUBLIC BILL PAGE (opened by the QR code on a printed bill, no sign-in)
+import { PublicBillPage } from './pages/public/PublicBillPage';
+
 // Redirect helpers for legacy URLs
 const RedirectBillId: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -93,6 +96,9 @@ export const App: React.FC = () => {
       <Routes>
         {/* Public Login */}
         <Route path="/login" element={<Login />} />
+
+        {/* Public: the bill a customer opens by scanning its QR code */}
+        <Route path="/bill/:id" element={<PublicBillPage />} />
 
         {/* Primary Authenticated Layout */}
         <Route path="/" element={<RequireAuth><AppLayout /></RequireAuth>}>
