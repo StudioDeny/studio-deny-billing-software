@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useStore } from '../../services/store';
 import { Search, X, ArrowRight, Shirt, Users, Receipt } from 'lucide-react';
 import { formatINR } from '../../utils/formatters';
+import { useScrollLock } from '../../utils/useScrollLock';
 
 interface SearchResult {
   id: string;
@@ -23,6 +24,12 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ isOpen, on
   const [selectedIndex, setSelectedIndex] = useState(0);
   const navigate = useNavigate();
   const { products, orders, customers } = useStore();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const lastPointer = useRef<{ x: number; y: number } | null>(null);
+
+  // The page behind stays still while the search is open.
+  useScrollLock(isOpen);
 
   useEffect(() => {
     if (isOpen) {
@@ -120,34 +127,62 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ isOpen, on
       }
     });
 
-    return matched.slice(0, 10);
+    // Every match up to 50; the list scrolls inside the box.
+    return matched.slice(0, 50);
   }, [query, products, orders, customers]);
 
   useEffect(() => {
     setSelectedIndex(0);
+    if (listRef.current) listRef.current.scrollTop = 0;
   }, [results]);
 
-  const handleSelect = (result: SearchResult) => {
-    navigate(result.url);
-    onClose();
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      setSelectedIndex((prev) => (prev + 1) % Math.max(1, results.length));
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      setSelectedIndex((prev) => (prev - 1 + results.length) % Math.max(1, results.length));
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      if (results[selectedIndex]) {
-        handleSelect(results[selectedIndex]);
-      }
-    } else if (e.key === 'Escape') {
+  const handleSelect = useCallback(
+    (result: SearchResult) => {
+      navigate(result.url);
       onClose();
-    }
-  };
+    },
+    [navigate, onClose]
+  );
+
+  // Arrow keys, Enter and Esc work wherever the focus is while the search is
+  // open - not only inside the text box. Before, one click anywhere in the
+  // box sent the arrows to the page behind, which scrolled instead.
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      // Still picking a letter on a Telugu (or other) keyboard: not ours yet.
+      if (e.isComposing) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const n = results.length;
+        if (n === 0) return;
+        setSelectedIndex((prev) => (e.key === 'ArrowDown' ? (prev + 1) % n : (prev - 1 + n) % n));
+        inputRef.current?.focus({ preventScroll: true });
+      } else if (e.key === 'Enter') {
+        // A button reached with Tab (Close, Clear) keeps its own Enter.
+        const target = e.target as HTMLElement | null;
+        if (target && target !== inputRef.current && target.tagName === 'BUTTON') return;
+        e.preventDefault();
+        if (results[selectedIndex]) handleSelect(results[selectedIndex]);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, results, selectedIndex, handleSelect, onClose]);
+
+  // Keep the highlighted result in sight when the arrows move past the edge.
+  useEffect(() => {
+    const list = listRef.current;
+    const el = list?.querySelector<HTMLElement>(`[data-index="${selectedIndex}"]`);
+    if (!list || !el) return;
+    const top = el.offsetTop;
+    const bottom = top + el.offsetHeight;
+    if (top < list.scrollTop) list.scrollTop = top - 8;
+    else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight + 8;
+  }, [selectedIndex]);
 
   if (!isOpen) return null;
 
@@ -159,17 +194,25 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ isOpen, on
       <div
         className="w-full max-w-2xl bg-[#D5D5D8] border border-[#111111] shadow-2xl flex flex-col overflow-hidden max-h-[80vh] cursor-default"
         onClick={(e) => e.stopPropagation()}
+        onMouseDown={(e) => {
+          // Clicking inside the box keeps the cursor in the text box, so
+          // typing and the arrow keys carry on. The result list itself is
+          // left alone so its scrollbar can still be dragged.
+          if (e.target !== inputRef.current && e.target !== listRef.current) e.preventDefault();
+        }}
       >
         {/* Search Input Bar */}
         <div className="p-4 border-b border-[rgba(0,0,0,0.18)] flex items-center gap-3 bg-[#E2E2E4]">
           <Search size={18} className="text-[#4A4844] shrink-0" />
           <input
+            ref={inputRef}
             autoFocus
+            autoComplete="off"
+            spellCheck={false}
             type="text"
             placeholder="Search bills, garments, SKUs, or patron phone numbers..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={handleKeyDown}
             className="w-full bg-transparent font-mono text-xs sm:text-sm focus:outline-none placeholder:text-[#4A4844]"
           />
           {query && (
@@ -197,7 +240,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ isOpen, on
         </div>
 
         {/* Results List */}
-        <div className="overflow-y-auto flex-1 p-2 space-y-1">
+        <div ref={listRef} className="relative overflow-y-auto overscroll-contain flex-1 min-h-0 p-2 space-y-1">
           {results.length === 0 ? (
             <div className="py-12 text-center font-mono text-xs text-[#4A4844]">
               No records found matching "{query}"
@@ -208,10 +251,19 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ isOpen, on
               return (
                 <div
                   key={`${item.type}-${item.id}`}
+                  data-index={idx}
                   onClick={() => handleSelect(item)}
-                  onMouseEnter={() => setSelectedIndex(idx)}
+                  onMouseMove={(e) => {
+                    // Only a real mouse move picks a row. When the arrow keys
+                    // scroll the list under a still mouse, the row under it
+                    // must not steal the highlight back.
+                    const last = lastPointer.current;
+                    if (last && last.x === e.clientX && last.y === e.clientY) return;
+                    lastPointer.current = { x: e.clientX, y: e.clientY };
+                    if (!isSelected) setSelectedIndex(idx);
+                  }}
                   className={`p-3 flex items-center justify-between cursor-pointer font-mono transition-colors ${
-                    isSelected ? 'bg-[#111111] text-[#E2E2E4]' : 'hover:bg-[#D5D5D8] text-[#111111]'
+                    isSelected ? 'bg-[#111111] text-[#E2E2E4]' : 'text-[#111111]'
                   }`}
                 >
                   <div className="flex items-center gap-3 min-w-0">
