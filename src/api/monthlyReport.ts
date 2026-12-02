@@ -267,8 +267,19 @@ async function fetchWebsiteOrders(from: string, to: string): Promise<MonthlyInvo
   });
 }
 
+// From the start of one day to the end of another, in IST ('YYYY-MM-DD').
+export function dayRangeIst(fromDate: string, toDate: string): { from: string; to: string } {
+  const end = new Date(`${toDate}T00:00:00+05:30`);
+  end.setUTCDate(end.getUTCDate() + 1);
+  return { from: new Date(`${fromDate}T00:00:00+05:30`).toISOString(), to: end.toISOString() };
+}
+
 export async function fetchMonthlyData(year: number, month: number): Promise<MonthlyData> {
-  const { from, to } = monthRangeIst(year, month);
+  return fetchReportData(monthRangeIst(year, month));
+}
+
+// Every invoice between two moments - a whole month, or any dates picked.
+export async function fetchReportData({ from, to }: { from: string; to: string }): Promise<MonthlyData> {
   const [bills, online] = await Promise.all([fetchOfflineBills(from, to), fetchWebsiteOrders(from, to)]);
   return {
     offline: bills.filter((b) => b.status !== 'VOID'),
@@ -337,18 +348,24 @@ export async function fetchInvoiceIdentity(): Promise<{
   footer: string;
   signatory: string;
 }> {
-  const { data, error } = await supabase
-    .from('invoice_settings')
-    .select('brand_name, tagline, address, gstin, phone, email, terms, footer, signatory')
-    .limit(1)
-    .maybeSingle();
+  const [{ data, error }, { data: pos }] = await Promise.all([
+    supabase
+      .from('invoice_settings')
+      .select('brand_name, tagline, address, gstin, phone, email, terms, footer, signatory')
+      .limit(1)
+      .maybeSingle(),
+    supabase.from('pos_settings').select('bill_details').limit(1).maybeSingle(),
+  ]);
   if (error) throw new Error(error.message);
   if (!data) throw new Error('Invoice settings are missing - set the business details first.');
+  // The shop's name, address and GSTIN as set in billing Settings -> Business
+  // profile (the same lines its bills print), when they are filled in.
+  const shop = ((pos?.bill_details || {}) as { company_name?: string; address?: string; gstin?: string });
   return {
-    brand: data.brand_name,
+    brand: shop.company_name?.trim() || data.brand_name,
     tagline: data.tagline,
-    address: data.address,
-    gstin: data.gstin,
+    address: shop.address?.trim() || data.address,
+    gstin: shop.gstin?.trim() || data.gstin,
     phone: data.phone,
     email: data.email,
     terms: data.terms,

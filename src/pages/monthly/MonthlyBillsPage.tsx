@@ -5,7 +5,7 @@ import { Select } from '../../components/ui/Select';
 import { MetricBlock } from '../../components/ui/MetricBlock';
 import { formatINR } from '../../utils/formatters';
 import { formatRate } from '../../utils/tax';
-import { fetchMonthlyData, fetchInvoiceIdentity, totalsFor, MonthlyData } from '../../api/monthlyReport';
+import { fetchMonthlyData, fetchReportData, dayRangeIst, fetchInvoiceIdentity, totalsFor, MonthlyData } from '../../api/monthlyReport';
 import { buildMonthlyReportPdf } from '../../utils/monthlyReportPdf';
 import { Download, CalendarRange, RefreshCw } from 'lucide-react';
 
@@ -30,16 +30,25 @@ export const MonthlyBillsPage: React.FC = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
+  // A whole month, or any dates picked (from - to, both days included).
+  const [mode, setMode] = useState<'MONTH' | 'RANGE'>('MONTH');
+  const todayIst = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+  const [fromDate, setFromDate] = useState(`${todayIst.slice(0, 8)}01`);
+  const [toDate, setToDate] = useState(todayIst);
+  const rangeOk = !!fromDate && !!toDate && fromDate <= toDate;
 
   const years = Array.from({ length: 5 }, (_, i) => current.year - i);
-  const isFuture = year > current.year || (year === current.year && month > current.month);
-  const monthLabel = `${MONTHS[month - 1]} ${year}`;
+  const isFuture = mode === 'MONTH' && (year > current.year || (year === current.year && month > current.month));
+  const shortDate = (d: string) =>
+    new Date(`${d}T00:00:00+05:30`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
+  const monthLabel = mode === 'MONTH' ? `${MONTHS[month - 1]} ${year}` : `${shortDate(fromDate)} - ${shortDate(toDate)}`;
+  const fetchChosen = () => (mode === 'MONTH' ? fetchMonthlyData(year, month) : fetchReportData(dayRangeIst(fromDate, toDate)));
 
   const load = async () => {
     setIsLoading(true);
     setLoadError(null);
     try {
-      setData(await fetchMonthlyData(year, month));
+      setData(await fetchChosen());
     } catch (err) {
       setData(null);
       setLoadError(err instanceof Error ? err.message : 'Could not load this month.');
@@ -49,24 +58,29 @@ export const MonthlyBillsPage: React.FC = () => {
   };
 
   useEffect(() => {
-    if (isFuture) {
+    if (isFuture || (mode === 'RANGE' && !rangeOk)) {
       setData(null);
       return;
     }
     load();
-  }, [year, month]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [year, month, mode, fromDate, toDate]);
 
   const handleDownload = async () => {
     if (!data) return;
     setIsGenerating(true);
     try {
       // Re-fetch so the PDF reflects the database at the moment of download.
-      const [fresh, identity] = await Promise.all([fetchMonthlyData(year, month), fetchInvoiceIdentity()]);
+      const [fresh, identity] = await Promise.all([fetchChosen(), fetchInvoiceIdentity()]);
       setData(fresh);
       const doc = buildMonthlyReportPdf(fresh, identity, monthLabel);
-      doc.save(`StudioDeny_Invoices_${year}-${String(month).padStart(2, '0')}.pdf`);
+      doc.save(
+        mode === 'MONTH'
+          ? `StudioDeny_Invoices_${year}-${String(month).padStart(2, '0')}.pdf`
+          : `StudioDeny_Invoices_${fromDate}_to_${toDate}.pdf`
+      );
       store.addToast(
-        'Monthly PDF Downloaded',
+        'Invoices PDF Downloaded',
         `${fresh.offline.length} offline + ${fresh.online.length} online invoices for ${monthLabel}.`,
         'success'
       );
@@ -100,24 +114,69 @@ export const MonthlyBillsPage: React.FC = () => {
         <div className="flex items-center gap-2 text-[#111111] sm:pb-3">
           <CalendarRange size={16} />
         </div>
-        <div className="sm:w-48">
-          <Select
-            label="MONTH"
-            value={String(month)}
-            onChange={(e) => setMonth(Number(e.target.value))}
-            options={MONTHS.map((m, i) => ({ value: String(i + 1), label: m }))}
-          />
+        <div>
+          <span className="block text-[11px] uppercase tracking-editorial text-[#4A4844] font-medium mb-1.5">REPORT FOR</span>
+          <div className="flex border border-[rgba(0,0,0,0.18)] text-xs">
+            {(['MONTH', 'RANGE'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setMode(m)}
+                className={`px-3 py-2 font-bold uppercase transition-colors ${
+                  mode === m ? 'bg-[#111111] text-[#E2E2E4]' : 'bg-[#D5D5D8] text-[#4A4844] hover:text-[#111111]'
+                }`}
+              >
+                {m === 'MONTH' ? 'MONTH' : 'CUSTOM DATES'}
+              </button>
+            ))}
+          </div>
         </div>
-        <div className="sm:w-32">
-          <Select
-            label="YEAR"
-            value={String(year)}
-            onChange={(e) => setYear(Number(e.target.value))}
-            options={years.map((y) => ({ value: String(y), label: String(y) }))}
-          />
-        </div>
+        {mode === 'RANGE' ? (
+          <div className="flex flex-wrap gap-3">
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[11px] uppercase tracking-editorial text-[#4A4844] font-medium">FROM</span>
+              <input
+                type="date"
+                value={fromDate}
+                max={toDate || undefined}
+                onChange={(e) => setFromDate(e.target.value)}
+                className="bg-[#D5D5D8] border border-[rgba(0,0,0,0.18)] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
+              />
+            </label>
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[11px] uppercase tracking-editorial text-[#4A4844] font-medium">TO</span>
+              <input
+                type="date"
+                value={toDate}
+                min={fromDate || undefined}
+                max={todayIst}
+                onChange={(e) => setToDate(e.target.value)}
+                className="bg-[#D5D5D8] border border-[rgba(0,0,0,0.18)] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
+              />
+            </label>
+          </div>
+        ) : (
+          <>
+            <div className="sm:w-48">
+              <Select
+                label="MONTH"
+                value={String(month)}
+                onChange={(e) => setMonth(Number(e.target.value))}
+                options={MONTHS.map((m, i) => ({ value: String(i + 1), label: m }))}
+              />
+            </div>
+            <div className="sm:w-32">
+              <Select
+                label="YEAR"
+                value={String(year)}
+                onChange={(e) => setYear(Number(e.target.value))}
+                options={years.map((y) => ({ value: String(y), label: String(y) }))}
+              />
+            </div>
+          </>
+        )}
         <div className="flex gap-2 sm:ml-auto">
-          <Button variant="secondary" onClick={load} disabled={isLoading || isFuture}>
+          <Button variant="secondary" onClick={load} disabled={isLoading || isFuture || (mode === 'RANGE' && !rangeOk)}>
             <RefreshCw size={14} className="mr-2" /> REFRESH
           </Button>
           <Button

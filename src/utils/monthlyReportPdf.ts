@@ -148,7 +148,8 @@ function drawSummary(doc: jsPDF, data: MonthlyData, id: InvoiceIdentity, monthLa
   doc.setTextColor(...PAPER);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
-  doc.text(`MONTHLY SALES REPORT - ${monthLabel.toUpperCase()}`, MARGIN + 3, y + 6.5);
+  // A custom date range reads "1 Dec 2026 - 15 Dec 2026"; a month "December 2026".
+  doc.text(`${monthLabel.includes(' - ') ? 'SALES REPORT' : 'MONTHLY SALES REPORT'} - ${monthLabel.toUpperCase()}`, MARGIN + 3, y + 6.5);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7);
   doc.text(`Generated ${istDateTime(new Date().toISOString())} IST`, PAGE_W - MARGIN - 3, y + 6.5, { align: 'right' });
