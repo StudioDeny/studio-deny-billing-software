@@ -4,13 +4,15 @@ import { useStore, store } from '../../services/store';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { formatINR } from '../../utils/formatters';
-import { printThermalReceipt, printTaxInvoice } from '../../utils/receiptPrinter';
+import { printBill } from '../../utils/printBill';
+import { UpiPayModal } from '../../components/billing/UpiPayModal';
+import { useUpiAccounts } from '../../api/upi';
 import { BarcodeSvg } from '../../components/common/BarcodeSvg';
 import { BillQr } from '../../components/common/BillQr';
 import { slabTaxRate, taxFor, splitCgstSgst, formatRate } from '../../utils/tax';
 import { isValidGstin, normalizeGstin } from '../../utils/gstin';
 import { singleItemVariant, variantLabel } from '../../utils/singleItem';
-import { Product, ProductVariant, PaymentSplit } from '../../types';
+import { Product, ProductVariant, PaymentSplit, Order } from '../../types';
 import {
   Search,
   Plus,
@@ -80,9 +82,11 @@ export const PosBillingPage: React.FC = () => {
   // Cart State
   const [cart, setCart] = useState<CartItem[]>([]);
 
-  // Bill-level Discount State
+  // Bill-level Discount State. A new bill starts with the default discount
+  // % from Settings -> Billing & tax (0 unless the owner sets one).
+  const defaultDiscount = Math.min(100, Math.max(0, settings.defaultDiscountPct || 0));
   const [discountType, setDiscountType] = useState<'PERCENT' | 'FIXED'>('PERCENT');
-  const [discountValue, setDiscountValue] = useState<number>(0);
+  const [discountValue, setDiscountValue] = useState<number>(defaultDiscount);
   const [discountReason, setDiscountReason] = useState<string>('NONE');
   const [customDiscountReason, setCustomDiscountReason] = useState<string>('');
 
@@ -107,10 +111,15 @@ export const PosBillingPage: React.FC = () => {
     { id: 'split-1', method: 'UPI', amount: 0 },
   ]);
   const [cashTendered, setCashTendered] = useState<string>('');
+  // UPI: the QR pop-up; print = what PAID does after saving.
+  const [upiPrompt, setUpiPrompt] = useState<{ print: boolean } | null>(null);
+  const upiAccounts = useUpiAccounts();
+  // Settings -> Printer: PAY & PRINT opens the print dialog, or only saves.
+  const printOnPay = settings.autoPrint;
 
   // Payment Execution & Print Flow State
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
-  const [receiptOrder, setReceiptOrder] = useState<any | null>(null);
+  const [receiptOrder, setReceiptOrder] = useState<Order | null>(null);
   const [printError, setPrintError] = useState<string | null>(null);
   const [isPrinting, setIsPrinting] = useState(false);
 
@@ -128,6 +137,16 @@ export const PosBillingPage: React.FC = () => {
   }, [products, dbCategories]);
 
   const selectedCustomer = customers.find((c) => c.id === selectedCustomerId);
+
+  // Settings load after this screen opens: an untouched empty bill picks up
+  // the default discount once it arrives.
+  useEffect(() => {
+    if (cart.length === 0) {
+      setDiscountType('PERCENT');
+      setDiscountValue(defaultDiscount);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [defaultDiscount]);
 
   // Customer GST: off by default. Pre-fills (and turns on) when the selected
   // registered customer already has a saved GSTIN.
@@ -305,7 +324,8 @@ export const PosBillingPage: React.FC = () => {
     if (cart.length === 0) return;
     if (window.confirm('Clear all items from this bill?')) {
       setCart([]);
-      setDiscountValue(0);
+      setDiscountType('PERCENT');
+      setDiscountValue(defaultDiscount);
       setDiscountReason('NONE');
       setCustomDiscountReason('');
       setPaymentSplits([{ id: 'split-1', method: 'UPI', amount: 0 }]);
@@ -410,11 +430,16 @@ export const PosBillingPage: React.FC = () => {
   const handleSetSinglePaymentMethod = (method: 'CASH' | 'UPI' | 'CARD' | 'OTHER') => {
     setPaymentSplits([{ id: 'split-1', method, amount: grandTotal }]);
     if (method !== 'CASH') setCashTendered('');
+    // UPI: show the shop's UPI QR straight away.
+    if (method === 'UPI' && cart.length > 0 && (isGuest || !!selectedCustomerId) && !gstinInvalid) {
+      setUpiPrompt({ print: printOnPay });
+    }
   };
 
   const resetBill = () => {
     setCart([]);
-    setDiscountValue(0);
+    setDiscountType('PERCENT');
+    setDiscountValue(defaultDiscount);
     setDiscountReason('NONE');
     setCustomDiscountReason('');
     setCustomTaxRate(null);
@@ -435,17 +460,18 @@ export const PosBillingPage: React.FC = () => {
   };
 
   const canSettle = cart.length > 0 && remainingDue <= 0 && !isProcessingPayment;
+  const upiAmount = paymentSplits.filter((s) => s.method === 'UPI').reduce((sum, s) => sum + (Number(s.amount) || 0), 0);
 
-  // EXECUTE SETTLEMENT: SAVE FIRST, THEN PRINT
-  const handleCompletePayment = (shouldPrint: boolean) => {
+  // Checks before a bill can be saved; false (with a message) when it can't.
+  const readyToSave = (): boolean => {
     if (cart.length === 0) {
       store.addToast('Empty Bill', 'Add at least one product before checking out.', 'warning');
-      return;
+      return false;
     }
 
     if (remainingDue > 0) {
       store.addToast('Payment Incomplete', `Remaining balance of ${formatINR(remainingDue)} must be tendered.`, 'error');
-      return;
+      return false;
     }
 
     if (!isGuest && !selectedCustomerId) {
@@ -454,7 +480,7 @@ export const PosBillingPage: React.FC = () => {
         'Choose a registered customer, or tap "WALK-IN GUEST" to bill without one.',
         'warning'
       );
-      return;
+      return false;
     }
 
     if (gstinInvalid) {
@@ -463,8 +489,25 @@ export const PosBillingPage: React.FC = () => {
         'Enter the full 15-character GSTIN (e.g. 37AABCU9603R1ZM), or turn off ADD CUSTOMER GST.',
         'error'
       );
+      return false;
+    }
+    return true;
+  };
+
+  // A bill with any UPI part is saved from the UPI QR pop-up (PAID), never
+  // directly - so the cashier always shows the customer the right QR.
+  const requestSave = (shouldPrint: boolean) => {
+    if (!readyToSave()) return;
+    if (upiAmount > 0) {
+      setUpiPrompt({ print: shouldPrint });
       return;
     }
+    void handleCompletePayment(shouldPrint);
+  };
+
+  // EXECUTE SETTLEMENT: SAVE FIRST, THEN PRINT
+  const handleCompletePayment = async (shouldPrint: boolean, upiAccount?: string | null): Promise<boolean> => {
+    if (!readyToSave()) return false;
 
     setIsProcessingPayment(true);
     setPrintError(null);
@@ -502,7 +545,17 @@ export const PosBillingPage: React.FC = () => {
         ? 'SPLIT'
         : (paymentSplits[0]?.method as any) || 'UPI';
 
-    setTimeout(async () => {
+    // Cash received / change go on the cash row; the UPI ID picked in the
+    // pop-up goes on the UPI rows (shown in the app, never printed).
+    const tenders = paymentSplits.map((sp) =>
+      sp.method === 'CASH' && numCashTendered > 0
+        ? { ...sp, tendered: numCashTendered, change: changeToReturn }
+        : sp.method === 'UPI' && upiAccount
+        ? { ...sp, upiAccount }
+        : sp
+    );
+
+    {
       try {
         // 1. TRANSACTION SAVED BEFORE ATTEMPTING PRINT (Critical Requirement)
         const savedBill = await store.createOrder({
@@ -538,7 +591,7 @@ export const PosBillingPage: React.FC = () => {
           paymentStatus: 'PAID',
           fulfillmentStatus: 'DELIVERED', // Handed over in-store
           paymentMethod: primaryMethod,
-          paymentSplits,
+          paymentSplits: tenders,
           tenderedAmount: numCashTendered > 0 ? numCashTendered : grandTotal,
           changeAmount: changeToReturn,
           notes: `In-store POS bill. Channel: OFFLINE. ${
@@ -557,6 +610,7 @@ export const PosBillingPage: React.FC = () => {
         if (shouldPrint) {
           triggerThermalPrint(savedBill);
         }
+        return true;
       } catch (err) {
         setIsProcessingPayment(false);
         store.addToast(
@@ -564,8 +618,9 @@ export const PosBillingPage: React.FC = () => {
           err instanceof Error ? err.message : 'Could not save this bill. Stock or connection issue — nothing was charged.',
           'error'
         );
+        return false;
       }
-    }, 450);
+    }
   };
 
   // Keyboard shortcuts: '/' search, F2 pay & print, F4 pay without print,
@@ -583,48 +638,25 @@ export const PosBillingPage: React.FC = () => {
         setSearch('');
       } else if (e.key === 'F2' || e.key === 'F4') {
         e.preventDefault(); // F-keys otherwise trigger browser actions
-        if (canSettle && !receiptOrder) handleCompletePayment(e.key === 'F2');
+        if (canSettle && !receiptOrder && !upiPrompt) requestSave(e.key === 'F2' && printOnPay);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
-  // Printing execution with dedicated isolated thermal print engine
-  const triggerThermalPrint = (customOrder?: any) => {
+  // Printing: the same bill and shop lines as every other print (utils/printBill).
+  const triggerThermalPrint = (customOrder?: Order) => {
     const orderToPrint = customOrder || receiptOrder;
     if (!orderToPrint) return;
 
     setIsPrinting(true);
     setPrintError(null);
 
-    printThermalReceipt({
-      orderNumber: orderToPrint.orderNumber,
-      createdAt: orderToPrint.createdAt,
-      customerName: orderToPrint.customerName,
-      customerPhone: orderToPrint.customerPhone,
-      customerGstin: orderToPrint.customerGstin,
-      items: orderToPrint.items,
-      subtotal: orderToPrint.subtotal,
-      discount: orderToPrint.discount,
-      discountReason: orderToPrint.discountReason,
-      discountPercent: orderToPrint.discountPercent,
-      taxAmount: orderToPrint.taxAmount,
-      grandTotal: orderToPrint.grandTotal,
-      paymentMethod: orderToPrint.paymentMethod,
-      paymentSplits: orderToPrint.paymentSplits,
-      changeAmount: orderToPrint.changeAmount,
-      storeSettings: {
-        storeName: settings.storeName,
-        address: settings.address,
-        cityState: settings.cityState,
-        gstin: settings.gstin,
-        taxRate: orderToPrint.taxRate ?? 0,
-      },
-    })
+    printBill(orderToPrint, settings, 'SLIP')
       .then(() => {
         setIsPrinting(false);
-        store.addToast('Receipt Printed', 'Sent to Thermal POS-80 Register.', 'success');
+        store.addToast('Receipt Printed', 'Sent to the slip printer.', 'success');
       })
       .catch(() => {
         setIsPrinting(false);
@@ -633,39 +665,14 @@ export const PosBillingPage: React.FC = () => {
       });
   };
 
-  const triggerTaxInvoicePrint = (customOrder?: any) => {
+  const triggerTaxInvoicePrint = (customOrder?: Order) => {
     const orderToPrint = customOrder || receiptOrder;
     if (!orderToPrint) return;
 
     setIsPrinting(true);
     setPrintError(null);
 
-    printTaxInvoice({
-      orderNumber: orderToPrint.orderNumber,
-      createdAt: orderToPrint.createdAt,
-      customerName: orderToPrint.customerName,
-      customerPhone: orderToPrint.customerPhone,
-      customerGstin: orderToPrint.customerGstin,
-      customerEmail: orderToPrint.customerEmail,
-      items: orderToPrint.items,
-      subtotal: orderToPrint.subtotal,
-      discount: orderToPrint.discount,
-      discountReason: orderToPrint.discountReason,
-      discountPercent: orderToPrint.discountPercent,
-      taxAmount: orderToPrint.taxAmount,
-      grandTotal: orderToPrint.grandTotal,
-      paymentMethod: orderToPrint.paymentMethod,
-      paymentSplits: orderToPrint.paymentSplits,
-      changeAmount: orderToPrint.changeAmount,
-      storeSettings: {
-        storeName: settings.storeName,
-        address: settings.address,
-        cityState: settings.cityState,
-        gstin: settings.gstin,
-        pan: settings.pan,
-        taxRate: orderToPrint.taxRate ?? 0,
-      },
-    })
+    printBill(orderToPrint, settings, 'TAX_INVOICE')
       .then(() => {
         setIsPrinting(false);
         store.addToast('Tax Invoice Generated', 'Sent to A4 Invoice Printer.', 'success');
@@ -1520,33 +1527,36 @@ export const PosBillingPage: React.FC = () => {
               <button
                 type="button"
                 disabled={!canSettle}
-                onClick={() => handleCompletePayment(true)}
+                onClick={() => requestSave(printOnPay)}
                 className="w-full py-3.5 bg-[#111111] text-[#E2E2E4] font-mono font-bold text-sm tracking-widest uppercase hover:bg-neutral-800 disabled:opacity-30 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-2.5 shadow-md active:scale-[0.99] cursor-pointer"
               >
                 {isProcessingPayment ? (
                   <>
                     <RefreshCw size={16} className="animate-spin" />
-                    <span>SAVING & PRINTING...</span>
+                    <span>{printOnPay ? 'SAVING & PRINTING...' : 'SAVING...'}</span>
                   </>
                 ) : (
                   <>
                     <Printer size={16} />
-                    <span>PAY & PRINT [{formatINR(grandTotal)}]</span>
+                    <span>{printOnPay ? 'PAY & PRINT' : 'PAY & SAVE'} [{formatINR(grandTotal)}]</span>
                     <kbd className="ml-1 px-1 border border-[#E2E2E4]/40 text-[10px] font-mono opacity-70">F2</kbd>
                   </>
                 )}
               </button>
 
-              {/* PAY WITHOUT PRINT Button */}
-              <button
-                type="button"
-                disabled={!canSettle}
-                onClick={() => handleCompletePayment(false)}
-                className="w-full py-2 bg-[#D5D5D8] text-[#111111] border border-[rgba(0,0,0,0.18)] hover:border-[#111111] font-mono font-bold text-xs uppercase disabled:opacity-30 transition-colors"
-              >
-                PAY WITHOUT PRINT
-                <kbd className="ml-2 px-1 border border-[rgba(0,0,0,0.18)] text-[10px] font-mono opacity-70">F4</kbd>
-              </button>
+              {/* PAY WITHOUT PRINT Button (auto-print on; with it off, the
+                  main button already saves without printing) */}
+              {printOnPay && (
+                <button
+                  type="button"
+                  disabled={!canSettle}
+                  onClick={() => requestSave(false)}
+                  className="w-full py-2 bg-[#D5D5D8] text-[#111111] border border-[rgba(0,0,0,0.18)] hover:border-[#111111] font-mono font-bold text-xs uppercase disabled:opacity-30 transition-colors"
+                >
+                  PAY WITHOUT PRINT
+                  <kbd className="ml-2 px-1 border border-[rgba(0,0,0,0.18)] text-[10px] font-mono opacity-70">F4</kbd>
+                </button>
+              )}
 
               {remainingDue > 0 && cart.length > 0 && (
                 <div className="text-[10px] text-center text-rose-600 font-mono">
@@ -1557,6 +1567,24 @@ export const PosBillingPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* UPI: pick the shop UPI ID, the customer scans the QR, then PAID */}
+      {upiPrompt && (
+        <UpiPayModal
+          amount={upiAmount}
+          payeeName={settings.bill.companyName || settings.storeName}
+          accounts={upiAccounts}
+          print={upiPrompt.print}
+          busy={isProcessingPayment}
+          canManage={!!currentStaff?.permissions.includes('SETTINGS')}
+          onPaid={async (upiId) => {
+            const saved = await handleCompletePayment(upiPrompt.print, upiId);
+            if (saved) setUpiPrompt(null);
+          }}
+          onNotPaid={() => setUpiPrompt(null)}
+          onManage={() => navigate('/settings?tab=UPI')}
+        />
+      )}
 
       {/* =========================================================================
           VARIANT SELECTION MODAL / DRAWER (Zero-friction 1-tap size selection)
@@ -1675,7 +1703,7 @@ export const PosBillingPage: React.FC = () => {
                 <Button
                   size="sm"
                   variant="secondary"
-                  onClick={triggerThermalPrint}
+                  onClick={() => triggerThermalPrint()}
                   className="bg-[#D5D5D8] text-xs"
                 >
                   <RefreshCw size={12} className="mr-1" /> Retry Print
@@ -1687,17 +1715,23 @@ export const PosBillingPage: React.FC = () => {
             <div className="thermal-receipt-print p-6 bg-[#D5D5D8] border border-dashed border-[#111111] shadow-md max-w-sm mx-auto text-center space-y-3 animate-in slide-in-from-top-4 duration-300">
               <div className="border-b border-[rgba(0,0,0,0.18)] pb-3">
                 <div className="font-display font-black text-2xl tracking-tighter">
-                  STUDIO DENY
+                  {settings.bill.companyName}
                 </div>
-                <div className="text-[10px] tracking-widest text-[#4A4844] uppercase mt-0.5">
-                  HIGH-CLASS STREETWEAR FLAGSHIP
-                </div>
-                <div className="text-[9px] text-[#4A4844] mt-0.5">
-                  {settings.address}
-                </div>
-                <div className="text-[9px] text-[#4A4844]">
-                  GSTIN: {settings.gstin}
-                </div>
+                {settings.bill.tagline && (
+                  <div className="text-[10px] tracking-widest text-[#4A4844] uppercase mt-0.5">
+                    {settings.bill.tagline}
+                  </div>
+                )}
+                {settings.bill.address && (
+                  <div className="text-[9px] text-[#4A4844] mt-0.5">
+                    {settings.bill.address}
+                  </div>
+                )}
+                {settings.bill.gstin && (
+                  <div className="text-[9px] text-[#4A4844]">
+                    GSTIN: {settings.bill.gstin}
+                  </div>
+                )}
               </div>
 
               <div className="text-left text-[11px] space-y-1">
@@ -1727,7 +1761,7 @@ export const PosBillingPage: React.FC = () => {
 
               {/* Items List */}
               <div className="border-t border-b border-[rgba(0,0,0,0.18)] py-2 text-left space-y-2 text-[11px]">
-                {receiptOrder.items.map((i: any, idx: number) => (
+                {receiptOrder.items.map((i, idx) => (
                   <div key={idx} className="flex justify-between items-start">
                     <div>
                       <div className="font-bold">{i.name}</div>
@@ -1766,9 +1800,9 @@ export const PosBillingPage: React.FC = () => {
               <div className="border-t border-[rgba(0,0,0,0.1)] pt-2 text-left text-[10px] space-y-0.5">
                 <div className="font-bold uppercase text-[#111111]">SETTLEMENT TENDER:</div>
                 {receiptOrder.paymentSplits && receiptOrder.paymentSplits.length > 0 ? (
-                  receiptOrder.paymentSplits.map((s: any, idx: number) => (
+                  receiptOrder.paymentSplits.map((s, idx) => (
                     <div key={idx} className="flex justify-between text-[#4A4844]">
-                      <span>{s.method}:</span>
+                      <span>{s.method}{s.upiAccount ? ` · ${s.upiAccount}` : ''}:</span>
                       <span className="font-semibold">{formatINR(s.amount)}</span>
                     </div>
                   ))
@@ -1778,7 +1812,7 @@ export const PosBillingPage: React.FC = () => {
                     <span className="font-semibold">{formatINR(receiptOrder.grandTotal)}</span>
                   </div>
                 )}
-                {receiptOrder.changeAmount > 0 && (
+                {!!receiptOrder.changeAmount && receiptOrder.changeAmount > 0 && (
                   <div className="flex justify-between text-emerald-800 font-bold pt-0.5">
                     <span>CASH CHANGE RETURNED:</span>
                     <span>{formatINR(receiptOrder.changeAmount)}</span>
@@ -1788,13 +1822,15 @@ export const PosBillingPage: React.FC = () => {
 
               {/* Vector Barcode & Policy */}
               <div className="pt-2 border-t border-[rgba(0,0,0,0.1)] space-y-1 text-center">
-                <BarcodeSvg value={receiptOrder.orderNumber} width={180} height={28} />
+                {settings.bill.showBarcode && <BarcodeSvg value={receiptOrder.orderNumber} width={180} height={28} />}
                 <div className="pt-2">
-                  <BillQr bill={{ ...receiptOrder, storeName: settings.storeName, gstin: settings.gstin }} />
+                  <BillQr billId={receiptOrder.id} />
                 </div>
-                <div className="text-[9px] text-[#4A4844] uppercase mt-1">
-                  ALL SALES FINAL ON CAPSULE RELEASES · DENY TERMINAL #01
-                </div>
+                {settings.bill.footer && (
+                  <div className="text-[9px] text-[#4A4844] uppercase mt-1">
+                    {settings.bill.footer}
+                  </div>
+                )}
               </div>
             </div>
 
