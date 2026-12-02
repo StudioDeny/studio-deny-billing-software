@@ -85,7 +85,47 @@ export interface DbPosSettings {
   printer_name: string | null;
   printer_connection: 'WIFI' | 'USB' | 'ETHERNET' | null;
   last_test_print: string | null;
+  vip_spend_threshold: number | null;
+  low_stock_threshold: number | null;
+  default_discount_pct: number | null;
+  paper_width: '80MM' | '58MM' | null;
+  auto_print: boolean | null;
+  bill_details: DbBillDetails | null;
+  web_invoice_prefix: string | null;
   updated_at: string;
+}
+
+// pos_settings.bill_details (db/migrations/0011). A key never saved prints
+// its default; a key saved as '' is left off the bill.
+export interface DbBillDetails {
+  company_name?: string;
+  tagline?: string;
+  address?: string;
+  city_state?: string;
+  phone?: string;
+  email?: string;
+  gstin?: string;
+  pan?: string;
+  place_of_supply?: string;
+  register_label?: string;
+  hsn_code?: string;
+  thank_you_note?: string;
+  footer_note?: string;
+  qr_label?: string;
+  invoice_title?: string;
+  terms?: string;
+  signatory_label?: string;
+  show_qr?: boolean;
+  show_barcode?: boolean;
+}
+
+export interface DbUpiAccount {
+  id: string;
+  upi_id: string;
+  name: string;
+  description: string | null;
+  sort_order: number;
+  created_at: string;
 }
 
 export interface DbInvoiceSettings {
@@ -152,6 +192,7 @@ export interface DbPosPaymentTransaction {
   tendered: number | null;
   change_amount: number | null;
   status: 'SUCCESS' | 'REFUNDED' | 'PENDING';
+  upi_account?: string | null;
   created_at: string;
 }
 

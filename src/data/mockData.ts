@@ -10,7 +10,7 @@ import {
   CommerceSettings,
 } from '../types';
 
-export const initialCommerceSettings: CommerceSettings = {
+export const initialCommerceSettings: Partial<CommerceSettings> = {
   storeName: 'STUDIO DENY',
   brand: 'DENY OS',
   tagline: 'HIGH-CLASS STREETWEAR COMMERCE ENGINE',

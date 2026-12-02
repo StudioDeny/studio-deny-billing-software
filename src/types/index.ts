@@ -6,6 +6,8 @@ export interface PaymentSplit {
   amount: number;
   tendered?: number;
   change?: number;
+  // The shop UPI ID a UPI payment went to (Settings -> UPI). App only, never printed.
+  upiAccount?: string;
 }
 
 export type PaymentStatus = 'PAID' | 'PENDING' | 'REFUNDED' | 'FAILED';
@@ -251,6 +253,33 @@ export interface StaffMember {
   permissions: string[];
 }
 
+// Everything printed on a bill (Settings -> Business profile and Bill
+// details). Billing's own copy - the website's Invoice settings are separate.
+// A line left empty is not printed.
+export interface BillDetails {
+  companyName: string;
+  tagline: string;
+  address: string;
+  cityState: string;
+  phone: string;
+  email: string;
+  gstin: string;
+  pan: string;
+  placeOfSupply: string;
+  registerLabel: string;
+  hsnCode: string;
+  thankYou: string;
+  footer: string;
+  qrLabel: string;
+  invoiceTitle: string;
+  terms: string;
+  signatory: string;
+  showQr: boolean;
+  showBarcode: boolean;
+}
+
+export type PaperWidth = '80MM' | '58MM';
+
 export interface CommerceSettings {
   storeName: string;
   brand: string;
@@ -263,7 +292,9 @@ export interface CommerceSettings {
   website: string;
   gstin: string;
   pan: string;
+  // Bill number series: shop bills (SDS-YYMM-0001) and website invoices (SDW-).
   invoicePrefix: string;
+  webInvoicePrefix: string;
   startingInvoiceNumber: number;
   currency: string;
   taxRate: number;
@@ -273,6 +304,16 @@ export interface CommerceSettings {
   taxRateHigh: number;
   shippingFlatRate: number;
   freeShippingThreshold: number;
+  // A customer who has spent more than this in total is a VIP.
+  vipSpendThreshold: number;
+  // A colour x size with this many pieces or fewer counts as low stock.
+  lowStockThreshold: number;
+  // Bill discount % a new bill starts with.
+  defaultDiscountPct: number;
+  // Thermal slip paper and whether PAY & PRINT opens the print dialog.
+  paperWidth: PaperWidth;
+  autoPrint: boolean;
+  bill: BillDetails;
   printer: {
     name: string;
     status: 'ONLINE' | 'OFFLINE';
