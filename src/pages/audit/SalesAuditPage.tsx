@@ -25,6 +25,9 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 
+type Range = 'ALL' | 'TODAY' | 'WEEK' | 'MONTH' | 'PICK MONTH' | 'CUSTOM';
+const RANGES: Range[] = ['ALL', 'TODAY', 'WEEK', 'MONTH', 'PICK MONTH', 'CUSTOM'];
+
 export const SalesAuditPage: React.FC = () => {
   const navigate = useNavigate();
   const { orders: posBills, onlineOrders: webOrders, returns, payments, settings } = useStore();
@@ -36,11 +39,15 @@ export const SalesAuditPage: React.FC = () => {
 
   const [channelFilter, setChannelFilter] = useState<'ALL' | 'OFFLINE' | 'ONLINE'>('ALL');
   const [search, setSearch] = useState('');
-  const [timeRange, setTimeRange] = useState<'ALL' | 'TODAY' | 'WEEK' | 'MONTH'>('ALL');
+  const [timeRange, setTimeRange] = useState<Range>('ALL');
   const [methodFilter, setMethodFilter] = useState('ALL');
 
   // Today string YYYY-MM-DD, in IST like every createdAt
   const todayStr = istToday();
+  // PICK MONTH (YYYY-MM) and CUSTOM dates (from - to, both days included).
+  const [pickMonth, setPickMonth] = useState(() => istToday().slice(0, 7));
+  const [fromDate, setFromDate] = useState(() => `${istToday().slice(0, 8)}01`);
+  const [toDate, setToDate] = useState(() => istToday());
 
   // Time-filtered orders
   const timeFilteredOrders = useMemo(() => {
@@ -57,9 +64,24 @@ export const SalesAuditPage: React.FC = () => {
         const currentMonth = todayStr.substring(0, 7);
         return o.createdAt.startsWith(currentMonth);
       }
+      if (timeRange === 'PICK MONTH') return o.createdAt.startsWith(pickMonth);
+      if (timeRange === 'CUSTOM') {
+        const day = o.createdAt.substring(0, 10);
+        return (!fromDate || day >= fromDate) && (!toDate || day <= toDate);
+      }
       return true;
     });
-  }, [orders, timeRange, todayStr]);
+  }, [orders, timeRange, todayStr, pickMonth, fromDate, toDate]);
+
+  // What the printed statement says it covers.
+  const monthName = (ym: string) =>
+    new Date(`${ym}-01T00:00:00+05:30`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' });
+  const scopeLabel =
+    timeRange === 'PICK MONTH'
+      ? monthName(pickMonth).toUpperCase()
+      : timeRange === 'CUSTOM'
+      ? `${fromDate || '...'} TO ${toDate || '...'}`
+      : `${timeRange} RECORDS`;
 
   // Separate Orders by Sales Channel
   const offlineOrders = useMemo(() => {
@@ -117,11 +139,11 @@ export const SalesAuditPage: React.FC = () => {
 
   // Offline Cash Drawer Reconciliation Metrics
   const offlineCashTendered = offlineOrders.reduce((sum, o) => {
+    // The cash row's own tendered amount when the bill has its payment rows
+    // (change returned is taken off below), else the bill total.
+    const c = o.paymentSplits?.find((s) => s.method === 'CASH');
+    if (c) return sum + (c.tendered || c.amount);
     if (o.paymentMethod === 'CASH') return sum + o.grandTotal;
-    if (o.paymentSplits) {
-      const c = o.paymentSplits.find((s) => s.method === 'CASH');
-      if (c) return sum + (c.tendered || c.amount);
-    }
     return sum;
   }, 0);
 
@@ -145,6 +167,26 @@ export const SalesAuditPage: React.FC = () => {
     }
     return sum;
   }, 0);
+
+  // Counter UPI by the shop UPI ID it was paid to (Settings -> UPI). Bills
+  // made before UPI IDs were recorded show as "UPI ID NOT RECORDED".
+  const upiByAccount = useMemo(() => {
+    const totals = new Map<string, { amount: number; bills: number }>();
+    offlineOrders.forEach((o) => {
+      (o.paymentSplits || [])
+        .filter((sp) => sp.method === 'UPI')
+        .forEach((sp) => {
+          const key = sp.upiAccount || 'UPI ID NOT RECORDED';
+          const entry = totals.get(key) || { amount: 0, bills: 0 };
+          entry.amount += sp.amount;
+          entry.bills += 1;
+          totals.set(key, entry);
+        });
+    });
+    return Array.from(totals.entries())
+      .map(([upiId, v]) => ({ upiId, ...v }))
+      .sort((a, b) => b.amount - a.amount);
+  }, [offlineOrders]);
 
   // Online Gateway Reconciliations
   const onlineUpiSettled = onlineOrders.filter((o) => o.paymentMethod === 'UPI').reduce((s, o) => s + o.grandTotal, 0);
@@ -205,10 +247,10 @@ export const SalesAuditPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {/* Time range switcher */}
           <div className="flex border border-[rgba(0,0,0,0.18)] bg-[#D5D5D8] text-xs font-mono">
-            {(['ALL', 'TODAY', 'WEEK', 'MONTH'] as const).map((r) => (
+            {RANGES.map((r) => (
               <button
                 key={r}
                 onClick={() => setTimeRange(r)}
@@ -231,6 +273,49 @@ export const SalesAuditPage: React.FC = () => {
           </Button>
         </div>
       </div>
+
+      {/* Pick a month, or any dates (both days included) */}
+      {(timeRange === 'PICK MONTH' || timeRange === 'CUSTOM') && (
+        <div className="flex flex-wrap items-end gap-3 font-mono text-xs no-print">
+          {timeRange === 'PICK MONTH' ? (
+            <label className="flex flex-col gap-1">
+              <span className="text-[10px] uppercase tracking-widest text-[#4A4844]">MONTH</span>
+              <input
+                type="month"
+                value={pickMonth}
+                max={todayStr.slice(0, 7)}
+                onChange={(e) => setPickMonth(e.target.value)}
+                className="bg-[#D5D5D8] border border-[rgba(0,0,0,0.18)] px-3 py-2 focus:outline-none focus:border-[#111111]"
+              />
+            </label>
+          ) : (
+            <>
+              <label className="flex flex-col gap-1">
+                <span className="text-[10px] uppercase tracking-widest text-[#4A4844]">FROM</span>
+                <input
+                  type="date"
+                  value={fromDate}
+                  max={toDate || undefined}
+                  onChange={(e) => setFromDate(e.target.value)}
+                  className="bg-[#D5D5D8] border border-[rgba(0,0,0,0.18)] px-3 py-2 focus:outline-none focus:border-[#111111]"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-[10px] uppercase tracking-widest text-[#4A4844]">TO</span>
+                <input
+                  type="date"
+                  value={toDate}
+                  min={fromDate || undefined}
+                  max={todayStr}
+                  onChange={(e) => setToDate(e.target.value)}
+                  className="bg-[#D5D5D8] border border-[rgba(0,0,0,0.18)] px-3 py-2 focus:outline-none focus:border-[#111111]"
+                />
+              </label>
+            </>
+          )}
+          <span className="text-[10px] uppercase tracking-widest text-[#4A4844] pb-2">{scopeLabel}</span>
+        </div>
+      )}
 
       {/* =========================================================================
           CHANNEL REVENUE PROPORTION BAR
@@ -357,6 +442,12 @@ export const SalesAuditPage: React.FC = () => {
                 <span>Counter Dynamic UPI QR Collections:</span>
                 <span className="font-semibold text-[#111111]">{formatINR(offlineUpiTotal)}</span>
               </div>
+              {upiByAccount.map((u) => (
+                <div key={u.upiId} className="py-1 pl-3 flex justify-between text-[10px] text-[#4A4844]">
+                  <span className="truncate pr-2">↳ {u.upiId} ({u.bills} bill{u.bills === 1 ? '' : 's'})</span>
+                  <span className="font-semibold text-[#111111] shrink-0">{formatINR(u.amount)}</span>
+                </div>
+              ))}
               <div className="py-1.5 flex justify-between text-[#4A4844]">
                 <span>GST Tax Collected (CGST + SGST):</span>
                 <span className="font-semibold text-[#111111]">{formatINR(offlineTax)}</span>
@@ -629,6 +720,13 @@ export const SalesAuditPage: React.FC = () => {
                         <span className="px-2 py-0.5 bg-[#D5D5D8] border border-[rgba(0,0,0,0.18)] text-[10px] font-semibold text-[#111111]">
                           {order.paymentMethod}
                         </span>
+                        {order.paymentSplits
+                          ?.filter((sp) => sp.method === 'UPI' && sp.upiAccount)
+                          .map((sp) => (
+                            <div key={sp.id} className="text-[9px] text-[#4A4844] truncate max-w-[140px] mt-0.5">
+                              {sp.upiAccount}
+                            </div>
+                          ))}
                       </td>
                       <td className="py-3 px-4 text-right">
                         {isOffline ? (
@@ -678,7 +776,7 @@ export const SalesAuditPage: React.FC = () => {
         {/* Audit Sheet Header */}
         <div className="border-b-2 border-[#111111] pb-4 flex justify-between items-start">
           <div>
-            <div className="font-black text-2xl tracking-tight">STUDIO DENY</div>
+            <div className="font-black text-2xl tracking-tight">{settings.bill.companyName}</div>
             <div className="text-[10px] uppercase font-bold tracking-widest text-neutral-600">
               AUDITOR FINANCIAL RECONCILIATION STATEMENT
             </div>
@@ -692,7 +790,7 @@ export const SalesAuditPage: React.FC = () => {
               STATUTORY AUDIT
             </div>
             <div className="text-xs mt-1">Generated: {new Date().toLocaleString('en-IN')}</div>
-            <div className="text-xs font-bold">Scope: {timeRange} Records</div>
+            <div className="text-xs font-bold">Scope: {scopeLabel}</div>
           </div>
         </div>
 
@@ -838,6 +936,12 @@ export const SalesAuditPage: React.FC = () => {
                 <span>Counter UPI Settlements:</span>
                 <span className="font-bold">{formatINR(offlineUpiTotal)}</span>
               </div>
+              {upiByAccount.map((u) => (
+                <div key={u.upiId} className="flex justify-between pl-3 text-[10px]">
+                  <span>{u.upiId}:</span>
+                  <span>{formatINR(u.amount)}</span>
+                </div>
+              ))}
               <div className="flex justify-between font-bold border-t border-[#111111] pt-1">
                 <span>Online Web Gateway Settled:</span>
                 <span>{formatINR(onlineUpiSettled + onlineCardSettled)}</span>
