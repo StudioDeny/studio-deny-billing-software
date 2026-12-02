@@ -1,5 +1,8 @@
 import React, { useState, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { usePaged } from '../../components/ui/Pagination';
+import { printBill } from '../../utils/printBill';
+import { Order } from '../../types';
 import { useStore, store } from '../../services/store';
 import { Button } from '../../components/ui/Button';
 import { StatusBadge } from '../../components/ui/StatusBadge';
@@ -24,7 +27,7 @@ import {
 export const BillsPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { orders: posBills, onlineOrders } = useStore();
+  const { orders: posBills, onlineOrders, settings } = useStore();
   // POS bills + website orders, newest first.
   const orders = useMemo(
     () => [...posBills, ...onlineOrders].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
@@ -64,12 +67,15 @@ export const BillsPage: React.FC = () => {
     });
   }, [orders, search, methodFilter, channelFilter]);
 
+  // One page of bills at a time.
+  const billsPage = usePaged(filteredBills, 15);
+
   const totalBilled = orders.reduce((sum, o) => sum + o.grandTotal, 0);
 
-  const handleReprint = (bill: any, e: React.MouseEvent) => {
+  const handleReprint = (bill: Order, e: React.MouseEvent) => {
     e.stopPropagation();
-    store.addToast('Reprinting Bill', `Sent ${bill.orderNumber} to Thermal POS-80.`, 'info');
-    window.print();
+    store.addToast('Reprinting Bill', `Sent ${bill.orderNumber} to the slip printer.`, 'info');
+    void printBill(bill, settings, 'SLIP');
   };
 
   const getMethodBadge = (bill: any) => {
@@ -213,7 +219,7 @@ export const BillsPage: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                filteredBills.map((b) => {
+                billsPage.rows.map((b) => {
                   const itemCount = b.items.reduce((sum, i) => sum + i.quantity, 0);
                   const isOffline = b.channel === 'OFFLINE' || (!b.channel && b.notes?.toLowerCase().includes('in-store'));
                   return (
@@ -289,6 +295,7 @@ export const BillsPage: React.FC = () => {
             </tbody>
           </table>
         </div>
+        {billsPage.pager}
       </div>
     </div>
   );

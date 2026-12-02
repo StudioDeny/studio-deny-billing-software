@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { productNeedsRestock } from '../../utils/stock';
+import { usePaged } from '../../components/ui/Pagination';
 import { useStore, store } from '../../services/store';
 import { Button } from '../../components/ui/Button';
 import { StatusBadge } from '../../components/ui/StatusBadge';
@@ -40,6 +41,9 @@ export const ProductsPage: React.FC = () => {
     const matchesColl = collectionFilter === 'ALL' || p.collection === collectionFilter;
     return matchesSearch && matchesColl;
   });
+
+  // One page of products at a time.
+  const productsPage = usePaged(filteredProducts, 15);
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
@@ -134,7 +138,7 @@ export const ProductsPage: React.FC = () => {
             </tr>
           </thead>
           <tbody className="divide-y divide-[#D5D5D8] text-xs">
-            {filteredProducts.map((prod) => (
+            {productsPage.rows.map((prod) => (
               <tr
                 key={prod.id}
                 onClick={() => navigate(`/products/${prod.id}`)}
@@ -211,6 +215,7 @@ export const ProductsPage: React.FC = () => {
           </tbody>
         </table>
       </div>
+      {productsPage.pager}
 
     </div>
   );

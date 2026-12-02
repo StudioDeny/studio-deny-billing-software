@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { productNeedsRestock, isLowStock } from '../../utils/stock';
+import { usePaged } from '../../components/ui/Pagination';
 import { useStore, store } from '../../services/store';
 import { Button } from '../../components/ui/Button';
 import { StatusBadge } from '../../components/ui/StatusBadge';
@@ -41,6 +42,9 @@ export const ProductDetailPage: React.FC = () => {
   const [adjustingVariantId, setAdjustingVariantId] = useState<string | null>(null);
   const [adjustQty, setAdjustQty] = useState('10');
   const [adjustReason, setAdjustReason] = useState<'RESTOCK' | 'ADJUSTMENT' | 'DAMAGED'>('RESTOCK');
+
+  // The product's stock history, one page at a time.
+  const logsPage = usePaged(product ? inventoryLogs.filter((l) => l.productId === product.id) : [], 10);
 
   if (!product) {
     return (
@@ -417,7 +421,7 @@ export const ProductDetailPage: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#D5D5D8]">
-                    {productLogs.slice(0, 5).map((log) => (
+                    {logsPage.rows.map((log) => (
                       <tr key={log.id}>
                         <td className="py-2 px-2 text-[#4A4844]">{log.date}</td>
                         <td className="py-2 px-2 font-semibold text-[#111111]">{log.variantSku}</td>
@@ -441,6 +445,7 @@ export const ProductDetailPage: React.FC = () => {
                     ))}
                   </tbody>
                 </table>
+                {logsPage.pager}
               </div>
             )}
           </div>

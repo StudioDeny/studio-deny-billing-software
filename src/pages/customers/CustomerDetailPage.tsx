@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { isValidGstin, normalizeGstin } from '../../utils/gstin';
+import { usePaged } from '../../components/ui/Pagination';
 import { useStore, store } from '../../services/store';
 import { Button } from '../../components/ui/Button';
 import { StatusBadge } from '../../components/ui/StatusBadge';
@@ -72,6 +73,19 @@ export const CustomerDetailPage: React.FC = () => {
     }
   };
 
+  // The customer's bills, one page at a time. Matched by customer, or by
+  // email only when both have one (walk-in bills have none).
+  const ordersPage = usePaged(
+    customer
+      ? orders.filter(
+          (o) =>
+            o.customerId === customer.id ||
+            (!!customer.email && o.customerEmail.toLowerCase() === customer.email.toLowerCase())
+        )
+      : [],
+    10
+  );
+
   if (!customer) {
     return (
       <div className="py-16 text-center space-y-4">
@@ -88,7 +102,7 @@ export const CustomerDetailPage: React.FC = () => {
   const customerOrders = orders.filter(
     (o) =>
       o.customerId === customer.id ||
-      o.customerEmail.toLowerCase() === customer.email.toLowerCase()
+      (!!customer.email && o.customerEmail.toLowerCase() === customer.email.toLowerCase())
   );
 
   const customerReturns = returns.filter(
@@ -312,7 +326,7 @@ export const CustomerDetailPage: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[rgba(0,0,0,0.1)]">
-                    {customerOrders.map((ord) => (
+                    {ordersPage.rows.map((ord) => (
                       <tr key={ord.id} className="hover:bg-[#E2E2E4] transition-colors">
                         <td className="py-3 px-4 font-bold text-[#111111]">{ord.orderNumber}</td>
                         <td className="py-3 px-4 text-[#4A4844]">{ord.createdAt.substring(0, 10)}</td>
@@ -336,6 +350,7 @@ export const CustomerDetailPage: React.FC = () => {
                     ))}
                   </tbody>
                 </table>
+                {ordersPage.pager}
               </div>
             )}
           </div>

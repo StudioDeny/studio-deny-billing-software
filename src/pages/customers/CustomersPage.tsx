@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { usePaged } from '../../components/ui/Pagination';
 import { useStore, store } from '../../services/store';
 import { Button } from '../../components/ui/Button';
 import { StatusBadge } from '../../components/ui/StatusBadge';
@@ -70,6 +71,9 @@ export const CustomersPage: React.FC = () => {
 
     return matchesSearch && matchesTab;
   });
+
+  // One page of customers at a time.
+  const customersPage = usePaged(filteredCustomers, 15);
 
   const handleCreateCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -169,7 +173,7 @@ export const CustomersPage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-[rgba(0,0,0,0.1)]">
-              {filteredCustomers.map((cust) => (
+              {customersPage.rows.map((cust) => (
                 <tr
                   key={cust.id}
                   onClick={() => navigate(`/customers/${cust.id}`)}
@@ -247,6 +251,7 @@ export const CustomersPage: React.FC = () => {
             </tbody>
           </table>
         </div>
+        {customersPage.pager}
       </div>
 
       {/* New Customer Modal */}

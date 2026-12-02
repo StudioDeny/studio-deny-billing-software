@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { usePaged } from '../../components/ui/Pagination';
 import { useStore } from '../../services/store';
 import { MetricBlock } from '../../components/ui/MetricBlock';
 import { Button } from '../../components/ui/Button';
@@ -223,6 +224,9 @@ export const SalesAuditPage: React.FC = () => {
       return matchesSearch && matchesMethod;
     });
   }, [timeFilteredOrders, offlineOrders, onlineOrders, channelFilter, search, methodFilter]);
+
+  // One page of transactions on screen (the printed statement lists them all).
+  const auditPage = usePaged(auditedTransactions, 15);
 
   // Trigger print of official audit sheet
   const handlePrintAuditSheet = () => {
@@ -668,7 +672,7 @@ export const SalesAuditPage: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                auditedTransactions.map((order) => {
+                auditPage.rows.map((order) => {
                   const isOffline = order.channel === 'OFFLINE' || (!order.channel && order.notes?.toLowerCase().includes('in-store'));
                   return (
                     <tr
@@ -751,6 +755,7 @@ export const SalesAuditPage: React.FC = () => {
             </tbody>
           </table>
         </div>
+        {auditPage.pager}
       </div>
 
       {/* =========================================================================

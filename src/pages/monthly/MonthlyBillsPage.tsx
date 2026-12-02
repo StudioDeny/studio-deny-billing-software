@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { usePaged } from '../../components/ui/Pagination';
 import { store } from '../../services/store';
 import { Button } from '../../components/ui/Button';
 import { Select } from '../../components/ui/Select';
@@ -94,6 +95,8 @@ export const MonthlyBillsPage: React.FC = () => {
   const offline = data ? totalsFor(data.offline) : null;
   const online = data ? totalsFor(data.online) : null;
   const register = data ? [...data.offline, ...data.online] : [];
+  // One page of the invoice register on screen (the PDF has them all).
+  const registerPage = usePaged(register, 20);
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
@@ -239,7 +242,7 @@ export const MonthlyBillsPage: React.FC = () => {
                     </td>
                   </tr>
                 ) : (
-                  register.map((inv) => (
+                  registerPage.rows.map((inv) => (
                     <tr key={`${inv.channel}-${inv.id}`}>
                       <td className="py-2.5 px-4 font-bold text-[#111111]">{inv.invoiceNumber}</td>
                       <td className="py-2.5 px-4 text-[#4A4844]">
@@ -265,6 +268,7 @@ export const MonthlyBillsPage: React.FC = () => {
               </tbody>
             </table>
           </div>
+        {registerPage.pager}
         </>
       )}
     </div>

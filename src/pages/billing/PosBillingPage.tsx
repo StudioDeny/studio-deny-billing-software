@@ -7,6 +7,7 @@ import { formatINR } from '../../utils/formatters';
 import { printBill } from '../../utils/printBill';
 import { UpiPayModal } from '../../components/billing/UpiPayModal';
 import { useUpiAccounts } from '../../api/upi';
+import { usePaged } from '../../components/ui/Pagination';
 import { BarcodeSvg } from '../../components/common/BarcodeSvg';
 import { BillQr } from '../../components/common/BillQr';
 import { slabTaxRate, taxFor, splitCgstSgst, formatRate } from '../../utils/tax';
@@ -181,6 +182,9 @@ export const PosBillingPage: React.FC = () => {
       return matchesSearch && matchesCat;
     });
   }, [products, search, activeCategory]);
+
+  // One page of products at a time on the counter.
+  const productPage = usePaged(filteredProducts, 24);
 
   // Cart Calculations with Bill-Level and Item-Level Discounts
   const grossSubtotal = useMemo(() => {
@@ -803,7 +807,7 @@ export const PosBillingPage: React.FC = () => {
 
           {/* Touch-First Product Grid */}
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5 max-h-[calc(100vh-230px)] overflow-y-auto pr-1">
-            {filteredProducts.map((prod) => (
+            {productPage.rows.map((prod) => (
               <div
                 key={prod.id}
                 onClick={() => handleProductTap(prod)}
@@ -858,6 +862,7 @@ export const PosBillingPage: React.FC = () => {
               </div>
             ))}
           </div>
+          {productPage.pager}
         </div>
 
         {/* =========================================================================
