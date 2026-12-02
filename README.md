@@ -1,32 +1,52 @@
-# React + TypeScript + Vite
+# Studio Deny Billing
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Live: https://studio-deny-billing-software.vercel.app
 
-Currently, two official plugins are available:
+In-store billing for Studio Deny. It uses the same Supabase database as studiodeny.com, so products, prices and stock are always the same in the store and on the website. Products are created in the website admin.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+**What it does**
 
-## React Compiler
+- **New bill** – pick items by colour and size, item and bill discounts (a default bill discount can be set), cash / UPI / card / split payment, print the 80 mm (or 58 mm) slip or the A4 tax invoice.
+- **UPI** – the shop's UPI IDs are kept in Settings → UPI. At the counter the cashier picks one and the customer scans a QR with the bill amount filled in; **PAID** saves the bill, **NOT PAID** goes back to choose another way to pay. Each bill remembers which UPI ID it was paid to (shown in the app, never printed).
+- **Bill QR code** – the QR on a printed bill opens that bill as a web page that looks exactly like the print. No sign-in; the phone needs internet. Voided bills are marked.
+- **Bills** – shop bills and website orders; reprint, void (stock goes back), see how each bill was paid.
+- **Sales audit** – store vs website, cash drawer count, counter UPI per UPI ID, discounts per staff member; for today, the last 7 days, this month, **any month** or **any dates**.
+- **Monthly bills** – every invoice plus the sales & GST report in one PDF, for a month or **any dates**.
+- **Customers**, **price tags**, **products & stock** (stock per colour × size, with history).
+- **Settings** – everything is editable and saved in the database:
+  - **Business profile** – name, tagline, address, phone, email, GSTIN, PAN printed on bills (billing's own copy; the website's invoices are not changed).
+  - **Bill details** – every line on the slip and A4 invoice (thank-you line, bottom line, QR words, invoice title, line under the date, signature line, place of supply, HSN code, terms), barcode and QR on/off, with a live preview. A line left empty is not printed.
+  - **Billing & tax** – shop bill series (SDS) and website invoice series (SDW), default discount %, GST slab (threshold, rate at/below, rate above). The owner can still set a custom tax % on a single bill.
+  - **Customers & stock** – VIP amount, low-stock pieces.
+  - **UPI**, **Printer** (model, 80 / 58 mm paper, auto-print after payment), **Staff & roles** (add staff by username – the login is made by the database, no email is sent).
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+Bills already made never change: they keep their number, items, GST rate and totals.
 
-## Expanding the Oxlint configuration
+## Bill numbers
 
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
+- Shop bills: `SDS-YYMM-0001` (restarts every month)
+- Website invoices: `SDW-YYMM-0001`, given when the order is delivered
 
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
-```
+The series can be changed in Settings → Billing & tax; each series counts on its own. Numbers come from the database, so there are no gaps.
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+## Set up
+
+1. **Database** – run the files in `db/migrations/` in order in the Supabase SQL editor (all are already applied to the live database).
+2. **App**
+   ```bash
+   cp .env.example .env   # VITE_SUPABASE_URL + VITE_SUPABASE_PUBLISHABLE_KEY
+   npm ci
+   npm run dev            # local
+   npm run build          # for hosting (dist/)
+   ```
+   Pushing `main` deploys to Vercel. Optional `VITE_PUBLIC_APP_URL` sets the address the bill QR codes open (by default, wherever the app is running when the bill is printed – so print from the deployed app).
+
+## Code map
+
+- `src/pages/` – one folder per screen; `src/pages/public/PublicBillPage.tsx` is the page the bill QR opens
+- `src/api/pos.ts` – products, bills, customers, staff, stock, settings; `src/api/shop.ts` – bill details; `src/api/upi.ts` – UPI IDs; `src/api/publicBill.ts` – one bill for the QR page; `src/api/monthlyReport.ts` – GST report data
+- `src/services/store.ts` – the app's shared state
+- `src/utils/receiptPrinter.ts` – the slip and A4 invoice (used for printing and for the QR page); `src/utils/printBill.ts` – every print goes through it
+- `db/migrations/` – database changes for billing
+
+Developed and maintained by [AR Tech Studio](https://artechstudio.co.in).
