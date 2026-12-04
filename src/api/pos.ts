@@ -81,6 +81,7 @@ function mapProduct(
     status: p.is_active ? 'ACTIVE' : 'ARCHIVED',
     image: p.image,
     description: p.description,
+    material: p.material || '',
     tags: [],
   };
 }
@@ -150,6 +151,15 @@ export async function updateProduct(
 
   const { error } = await supabase.from('products').update(payload).eq('slug', slug);
   if (error) throw new Error(error.message);
+}
+
+// Gives every colour x size of a product that has no SKU a short saved code
+// (SD000001...) for its price-tag barcode; returns each row's id and SKU.
+// Codes already there are never changed (db/migrations/0016).
+export async function ensureVariantSkus(productSlug: string): Promise<Map<string, string>> {
+  const { data, error } = await supabase.rpc('pos_ensure_variant_skus', { p_product_slug: productSlug });
+  if (error) throw new Error(error.message);
+  return new Map(((data || []) as DbProductVariant[]).map((v) => [v.id, v.sku || '']));
 }
 
 export async function fetchCategories(): Promise<{ id: string; name: string; slug: string; parentId: string | null }[]> {

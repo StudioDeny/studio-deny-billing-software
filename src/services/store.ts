@@ -417,6 +417,27 @@ export const store = {
     store.addToast('Stock Adjusted', `${variant?.sku || productId}: updated.`, 'info');
   },
 
+  // PRICE TAGS: every colour x size of the product gets a saved SKU for its
+  // barcode (rows that already have one keep it).
+  ensureVariantSkus: async (productId: string): Promise<void> => {
+    const product = currentState.products.find((p) => p.id === productId);
+    if (!product || product.variants.every((v) => v.sku)) return;
+    const skus = await posApi.ensureVariantSkus(productId);
+    saveState({
+      ...currentState,
+      products: currentState.products.map((p) =>
+        p.id !== productId
+          ? p
+          : {
+              ...p,
+              variants: p.variants.map((v) =>
+                skus.get(v.id) ? { ...v, sku: skus.get(v.id) as string, barcode: skus.get(v.id) } : v
+              ),
+            }
+      ),
+    });
+  },
+
   // PRODUCTS
   updateProduct: async (id: string, updates: Partial<Product>) => {
     await posApi.updateProduct(id, {

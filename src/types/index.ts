@@ -67,6 +67,8 @@ export interface Product {
   status: 'ACTIVE' | 'ARCHIVED' | 'DRAFT';
   image: string;
   description: string;
+  // Fabric / material as typed in the website admin (printed on price tags).
+  material?: string;
   tags: string[];
 }
 
