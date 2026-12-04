@@ -7,7 +7,7 @@ import { formatINR } from '../../utils/formatters';
 import { printBill } from '../../utils/printBill';
 import { BarcodeSvg } from '../../components/common/BarcodeSvg';
 import { BillQr } from '../../components/common/BillQr';
-import { splitCgstSgst, formatRate } from '../../utils/tax';
+import { splitCgstSgst, formatRate, billTaxableValue, billAmountBeforeCardExtra } from '../../utils/tax';
 import { variantLabel } from '../../utils/singleItem';
 import {
   ArrowLeft,
@@ -64,8 +64,24 @@ export const BillDetailPage: React.FC = () => {
 
   // Always the rate this bill was actually charged, never today's settings.
   const billTaxRate = bill.taxRate ?? 0;
-  const billTaxLabel = `GST (${formatRate(billTaxRate)}%${bill.taxIsCustom ? ' CUSTOM' : ''})`;
+  const billTaxLabel = `GST${bill.taxInclusive ? ' INCL.' : ''} (${formatRate(billTaxRate)}%${bill.taxIsCustom ? ' CUSTOM' : ''})`;
   const { cgst, sgst } = splitCgstSgst(bill.taxAmount);
+  // Old bills added GST on top; new ones have it inside the total.
+  const taxableValue = billTaxableValue(bill);
+  const cardExtra = bill.cardCharge || 0;
+  const cardExtraRows =
+    cardExtra > 0 ? (
+      <>
+        <div className="flex justify-between text-[#4A4844] border-t border-[rgba(0,0,0,0.18)] pt-1">
+          <span>TOTAL:</span>
+          <span className="font-bold text-[#111111]">{formatINR(billAmountBeforeCardExtra(bill))}</span>
+        </div>
+        <div className="flex justify-between text-[#4A4844]">
+          <span>CARD EXTRA ({formatRate(bill.cardChargePct || 0)}%):</span>
+          <span>+{formatINR(cardExtra)}</span>
+        </div>
+      </>
+    ) : null;
 
   const handleVoidBill = async () => {
     const reason = window.prompt(
@@ -170,7 +186,10 @@ export const BillDetailPage: React.FC = () => {
             </div>
             <div className="flex justify-between">
               <span className="text-[#4A4844]">TIMESTAMP:</span>
-              <span>{bill.createdAt}</span>
+              <span>
+                {bill.customDate && <span className="no-print mr-1 px-1 bg-[#111111] text-[#E2E2E4] text-[9px] font-bold">CUSTOM DATE</span>}
+                {bill.createdAt}
+              </span>
             </div>
             <div className="flex justify-between">
               <span className="text-[#4A4844]">PATRON:</span>
@@ -215,10 +234,17 @@ export const BillDetailPage: React.FC = () => {
                 <span className="font-bold">-{formatINR(bill.discount)}</span>
               </div>
             )}
+            {bill.taxInclusive && (
+              <div className="flex justify-between text-[#4A4844]">
+                <span>TAXABLE VALUE:</span>
+                <span>{formatINR(taxableValue)}</span>
+              </div>
+            )}
             <div className="flex justify-between text-[#4A4844]">
               <span>{billTaxLabel}:</span>
               <span>{formatINR(bill.taxAmount)}</span>
             </div>
+            {cardExtraRows}
             <div className="flex justify-between font-black text-base border-t border-[#111111] pt-1 text-[#111111]">
               <span>TOTAL PAID:</span>
               <span>{formatINR(bill.grandTotal)}</span>
@@ -358,7 +384,7 @@ export const BillDetailPage: React.FC = () => {
               )}
               <div className="flex justify-between text-[#4A4844]">
                 <span>TAXABLE VALUE:</span>
-                <span>{formatINR(bill.subtotal - bill.discount)}</span>
+                <span>{formatINR(taxableValue)}</span>
               </div>
               <div className="flex justify-between text-[#4A4844]">
                 <span>CGST ({formatRate(billTaxRate / 2)}%):</span>
@@ -371,8 +397,10 @@ export const BillDetailPage: React.FC = () => {
               {bill.taxIsCustom && (
                 <div className="text-[10px] text-[#4A4844]">Custom tax rate applied by owner</div>
               )}
+              {bill.taxInclusive && <div className="text-[10px] text-[#4A4844]">GST is included in the total</div>}
+              {cardExtraRows}
               <div className="flex justify-between font-black text-base border-t border-[#111111] pt-2 text-[#111111]">
-                <span>TOTAL:</span>
+                <span>{cardExtra > 0 ? 'TOTAL PAID:' : 'TOTAL:'}</span>
                 <span>{formatINR(bill.grandTotal)}</span>
               </div>
             </div>
