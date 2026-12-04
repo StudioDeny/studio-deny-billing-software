@@ -3,6 +3,7 @@ import { CommerceSettings, Order } from '../../types';
 import { receiptDataFor } from '../../utils/printBill';
 import { taxInvoiceHtml, thermalReceiptHtml } from '../../utils/receiptPrinter';
 import { toIstDateTime } from '../../utils/formatters';
+import { taxInside } from '../../utils/tax';
 
 // A sample bill drawn with the very same HTML that is printed, so what is
 // typed in Settings shows exactly as it will come out of the printer.
@@ -18,7 +19,8 @@ function sampleBill(prefix: string, taxRate: number): Order {
   ];
   const subtotal = 5097;
   const discount = 200;
-  const taxAmount = Math.round(((subtotal - discount) * taxRate) / 100);
+  // New bills have GST inside the amount the customer pays.
+  const taxAmount = taxInside(subtotal - discount, taxRate);
   return {
     id: '00000000-0000-4000-8000-000000000000',
     orderNumber: `${prefix || 'SDS'}-${period}-0001`,
@@ -34,11 +36,12 @@ function sampleBill(prefix: string, taxRate: number): Order {
     shippingFee: 0,
     taxAmount,
     taxRate,
-    grandTotal: subtotal - discount + taxAmount,
+    taxInclusive: true,
+    grandTotal: subtotal - discount,
     paymentStatus: 'PAID',
     fulfillmentStatus: 'DELIVERED',
     paymentMethod: 'UPI',
-    paymentSplits: [{ id: 'sample', method: 'UPI', amount: subtotal - discount + taxAmount }],
+    paymentSplits: [{ id: 'sample', method: 'UPI', amount: subtotal - discount }],
     channel: 'OFFLINE',
     createdAt: toIstDateTime(now),
     timeline: [],

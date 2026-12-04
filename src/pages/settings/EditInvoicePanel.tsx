@@ -4,7 +4,7 @@ import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { formatINR } from '../../utils/formatters';
 import { OrderItem } from '../../types';
-import { slabTaxRate, taxFor, formatRate } from '../../utils/tax';
+import { slabTaxRate, taxFor, taxInside, formatRate } from '../../utils/tax';
 import { variantLabel } from '../../utils/singleItem';
 import { Search, Trash2, Plus, Save, AlertTriangle } from 'lucide-react';
 
@@ -80,11 +80,15 @@ export const EditInvoicePanel: React.FC = () => {
   };
 
   const subtotal = items.reduce((s, i) => s + i.unitPrice * i.quantity - (i.itemDiscount || 0), 0);
+  // The amount after discounts. A bill made with GST inside the total keeps
+  // it inside (the slab is picked from this amount); older bills add it on top.
   const taxable = Math.max(0, subtotal - (Number(discount) || 0));
+  const inclusive = !!selectedBill?.taxInclusive;
   const isCustomTax = customTaxRate.trim() !== '';
   const previewTaxRate = isCustomTax ? Number(customTaxRate) || 0 : slabTaxRate(taxable, settings);
-  const previewTax = taxFor(taxable, previewTaxRate);
-  const grandTotal = taxable + previewTax + (Number(shippingFee) || 0);
+  const previewTax = inclusive ? taxInside(taxable, previewTaxRate) : taxFor(taxable, previewTaxRate);
+  const grandTotal =
+    (inclusive ? taxable : taxable + previewTax) + (Number(shippingFee) || 0) + (selectedBill?.cardCharge || 0);
 
   const handleSave = async () => {
     if (!selectedBillId || items.length === 0) return;
@@ -250,8 +254,9 @@ export const EditInvoicePanel: React.FC = () => {
           <div className="flex items-center justify-between border-t border-[rgba(0,0,0,0.18)] pt-3">
             <div className="text-sm">
               <span className="text-[#4A4844]">
-                Subtotal: {formatINR(subtotal)} · GST {formatRate(previewTaxRate)}%{isCustomTax ? ' CUSTOM' : ' SLAB'}:{' '}
+                Subtotal: {formatINR(subtotal)} · GST{inclusive ? ' INCL.' : ''} {formatRate(previewTaxRate)}%{isCustomTax ? ' CUSTOM' : ' SLAB'}:{' '}
                 {formatINR(previewTax)} ·{' '}
+                {(selectedBill?.cardCharge || 0) > 0 && <>Card extra: {formatINR(selectedBill?.cardCharge || 0)} ·{' '}</>}
               </span>
               <span className="font-black text-[#111111]">New Grand Total: {formatINR(grandTotal)}</span>
             </div>
