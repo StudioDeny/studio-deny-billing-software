@@ -132,6 +132,16 @@ export interface Order {
   // print this, never the current settings rate.
   taxRate?: number;
   taxIsCustom?: boolean;
+  // true = GST is inside the bill amount (bills from 2026-12-04 on); old
+  // bills added it on top and print exactly as before.
+  taxInclusive?: boolean;
+  // Card extra (Settings -> Card) on the card part of the bill, already
+  // inside grandTotal, with the % it was charged at.
+  cardCharge?: number;
+  cardChargePct?: number;
+  // The OWNER gave this bill its own date and time.
+  customDate?: boolean;
+  // What the customer paid, card extra included.
   grandTotal: number;
   paymentStatus: PaymentStatus;
   fulfillmentStatus: FulfillmentStatus;
@@ -310,6 +320,8 @@ export interface CommerceSettings {
   lowStockThreshold: number;
   // Bill discount % a new bill starts with.
   defaultDiscountPct: number;
+  // Extra % charged on the card part of a bill (0 = none).
+  cardChargePct: number;
   // Thermal slip paper and whether PAY & PRINT opens the print dialog.
   paperWidth: PaperWidth;
   autoPrint: boolean;

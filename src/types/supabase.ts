@@ -92,6 +92,8 @@ export interface DbPosSettings {
   auto_print: boolean | null;
   bill_details: DbBillDetails | null;
   web_invoice_prefix: string | null;
+  // Card extra % (db/migrations/0015).
+  card_charge_pct?: number | null;
   updated_at: string;
 }
 
@@ -166,6 +168,25 @@ export interface DbPosBill {
   status: 'COMPLETED' | 'VOID' | 'RETURNED';
   notes: string | null;
   customer_gstin: string | null;
+  // db/migrations/0015. Absent/false on bills made before it.
+  // true = GST is inside the final amount (taxable = amount - GST).
+  tax_inclusive?: boolean | null;
+  // Card extra (Settings -> Card) charged on the card part; inside grand_total.
+  card_charge?: number | null;
+  card_charge_pct?: number | null;
+  // The OWNER gave this bill its own date and time.
+  custom_date?: boolean | null;
+  created_at: string;
+}
+
+// pos_expenses (db/migrations/0015).
+export interface DbPosExpense {
+  id: string;
+  cause: string;
+  amount: number;
+  payment_mode: 'CASH' | 'UPI' | 'CARD' | 'BANK' | 'OTHER';
+  spent_at: string;
+  staff_id: string | null;
   created_at: string;
 }
 

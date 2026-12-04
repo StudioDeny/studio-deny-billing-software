@@ -343,6 +343,10 @@ export function mapBillToOrder(
     taxAmount: bill.tax_amount,
     taxRate: bill.tax_rate,
     taxIsCustom: bill.tax_is_custom,
+    taxInclusive: !!bill.tax_inclusive,
+    cardCharge: Number(bill.card_charge) || 0,
+    cardChargePct: Number(bill.card_charge_pct) || 0,
+    customDate: !!bill.custom_date,
     grandTotal: bill.grand_total,
     paymentStatus: bill.payment_status,
     fulfillmentStatus: 'DELIVERED',
@@ -541,6 +545,11 @@ export async function checkout(input: {
   // Only sent when "ADD CUSTOMER GST" is on; the database also saves it on
   // the registered customer.
   customerGstin: string | null;
+  // The card extra % the counter showed (Settings -> Card). Card payment
+  // amounts are the bill part only; the database adds the extra to them.
+  cardChargePct: number;
+  // OWNER only: the bill's own date and time (ISO). null = now.
+  billedAt: string | null;
 }): Promise<Order> {
   const { data, error } = await supabase.rpc('pos_checkout', {
     p_items: input.items.map((i) => ({
@@ -570,6 +579,10 @@ export async function checkout(input: {
     // Omitted (not null) when off, so terminals keep working against a
     // database that has not had migration 0009 applied yet.
     ...(input.customerGstin ? { p_customer_gstin: normalizeGstin(input.customerGstin) } : {}),
+    // GST inside the final amount; card extra and custom date (0015).
+    p_tax_inclusive: true,
+    p_card_charge_pct: input.cardChargePct,
+    ...(input.billedAt ? { p_billed_at: input.billedAt } : {}),
   });
   if (error) throw new Error(error.message);
 
@@ -739,6 +752,7 @@ export function settingsFromDb(
     vipSpendThreshold: num(pos?.vip_spend_threshold, 40000),
     lowStockThreshold: num(pos?.low_stock_threshold, 5),
     defaultDiscountPct: num(pos?.default_discount_pct, 0),
+    cardChargePct: num(pos?.card_charge_pct, 0),
     paperWidth: pos?.paper_width === '58MM' ? '58MM' : '80MM',
     autoPrint: pos?.auto_print ?? true,
     bill,
@@ -779,6 +793,7 @@ export interface SettingsUpdate {
   vipSpendThreshold?: number;
   lowStockThreshold?: number;
   defaultDiscountPct?: number;
+  cardChargePct?: number;
   paperWidth?: '80MM' | '58MM';
   autoPrint?: boolean;
   bill?: CommerceSettings['bill'];
@@ -801,6 +816,7 @@ export async function saveSettings(updates: SettingsUpdate): Promise<void> {
     vip_spend_threshold: updates.vipSpendThreshold,
     low_stock_threshold: updates.lowStockThreshold,
     default_discount_pct: updates.defaultDiscountPct,
+    card_charge_pct: updates.cardChargePct,
     paper_width: updates.paperWidth,
     auto_print: updates.autoPrint,
     bill_details: updates.bill ? billDetailsToDb(updates.bill) : undefined,

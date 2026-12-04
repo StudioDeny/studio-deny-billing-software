@@ -91,6 +91,7 @@ let currentState: CommerceState = {
     vipSpendThreshold: 40000,
     lowStockThreshold: 5,
     defaultDiscountPct: 0,
+    cardChargePct: 0,
     paperWidth: '80MM',
     autoPrint: true,
     bill: billDetailsFromDb(null),
@@ -220,7 +221,11 @@ export const store = {
   },
 
   // ORDERS & COMMERCE ENGINE
-  createOrder: async (orderData: Omit<Order, 'id' | 'orderNumber' | 'createdAt' | 'timeline'>): Promise<Order> => {
+  // billedAt: OWNER-only custom bill date and time (ISO); null/undefined = now.
+  createOrder: async (
+    orderData: Omit<Order, 'id' | 'orderNumber' | 'createdAt' | 'timeline'>,
+    billedAt?: string | null
+  ): Promise<Order> => {
     // Every cart line is a real colour x size row, so stock always moves on
     // that exact row.
     const items = orderData.items.map((item) => ({
@@ -275,6 +280,8 @@ export const store = {
       payments,
       notes: orderData.notes || null,
       customerGstin: orderData.customerGstin || null,
+      cardChargePct: orderData.cardChargePct || 0,
+      billedAt: billedAt || null,
     });
 
     const [products, customers, inventoryLogs] = await Promise.all([
@@ -538,6 +545,7 @@ export const store = {
       vipSpendThreshold: updates.vipSpendThreshold,
       lowStockThreshold: updates.lowStockThreshold,
       defaultDiscountPct: updates.defaultDiscountPct,
+      cardChargePct: updates.cardChargePct,
       paperWidth: updates.paperWidth,
       autoPrint: updates.autoPrint,
       bill: updates.bill,
