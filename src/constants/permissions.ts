@@ -8,6 +8,7 @@ export type PermissionKey =
   | 'BILLS'
   | 'TAGS'
   | 'AUDIT'
+  | 'EXPENSES'
   | 'MONTHLY_BILLS'
   | 'PRODUCTS'
   | 'CUSTOMERS'
@@ -19,6 +20,7 @@ export const ALL_PERMISSIONS: PermissionKey[] = [
   'BILLS',
   'TAGS',
   'AUDIT',
+  'EXPENSES',
   'MONTHLY_BILLS',
   'PRODUCTS',
   'CUSTOMERS',
@@ -31,6 +33,7 @@ export const PERMISSION_LABELS: Record<PermissionKey, string> = {
   BILLS: 'Bills & Transaction History',
   TAGS: 'Price Tag Generator',
   AUDIT: 'Sales Audit & Channel Reconciliation',
+  EXPENSES: 'Expenses (and net profit in Sales Audit)',
   MONTHLY_BILLS: 'Monthly Bills Download (Invoices + Report)',
   PRODUCTS: 'Products & Inventory',
   CUSTOMERS: 'Customer Directory',

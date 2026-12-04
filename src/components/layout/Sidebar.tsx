@@ -13,6 +13,7 @@ import {
   Tag,
   FileCheck,
   CalendarRange,
+  Wallet,
 } from 'lucide-react';
 import { store, useStore } from '../../services/store';
 import { PermissionKey } from '../../constants/permissions';
@@ -39,6 +40,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { label: 'BILLS', path: '/bills', icon: <Receipt size={16} />, permission: 'BILLS' },
     { label: 'PRICE TAGS', path: '/tags', icon: <Tag size={16} />, permission: 'TAGS' },
     { label: 'SALES AUDIT', path: '/audit', icon: <FileCheck size={16} />, permission: 'AUDIT' },
+    { label: 'EXPENSES', path: '/expenses', icon: <Wallet size={16} />, permission: 'EXPENSES' },
     { label: 'MONTHLY BILLS', path: '/monthly-bills', icon: <CalendarRange size={16} />, permission: 'MONTHLY_BILLS' },
     { label: 'PRODUCTS', path: '/products', icon: <Shirt size={16} />, permission: 'PRODUCTS' },
     { label: 'CUSTOMERS', path: '/customers', icon: <Users size={16} />, permission: 'CUSTOMERS' },

@@ -27,6 +27,7 @@ import { SettingsPage } from './pages/settings/SettingsPage';
 // PRICE TAGS & AUDIT
 import { PriceTagGeneratorPage } from './pages/tags/PriceTagGeneratorPage';
 import { SalesAuditPage } from './pages/audit/SalesAuditPage';
+import { ExpensesPage } from './pages/expenses/ExpensesPage';
 
 // MONTHLY BILLS (invoice + report download)
 import { MonthlyBillsPage } from './pages/monthly/MonthlyBillsPage';
@@ -124,6 +125,7 @@ export const App: React.FC = () => {
           {/* PRICE TAGS & SALES AUDIT */}
           <Route path="tags" element={<RequirePermission permission="TAGS"><PriceTagGeneratorPage /></RequirePermission>} />
           <Route path="audit" element={<RequirePermission permission="AUDIT"><SalesAuditPage /></RequirePermission>} />
+          <Route path="expenses" element={<RequirePermission permission="EXPENSES"><ExpensesPage /></RequirePermission>} />
           <Route path="monthly-bills" element={<RequirePermission permission="MONTHLY_BILLS"><MonthlyBillsPage /></RequirePermission>} />
 
           {/* SETTINGS (BUSINESS, BILLING, PRINTER, STAFF) */}
