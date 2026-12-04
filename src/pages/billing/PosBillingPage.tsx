@@ -493,8 +493,10 @@ export const PosBillingPage: React.FC = () => {
       if (next.length === 2 && updates.amount !== undefined) {
         const typed = next.findIndex((s) => s.id === id);
         const other = typed === 0 ? 1 : 0;
-        next[other] = { ...next[other], amount: Math.max(0, grandTotal - (Number(next[typed].amount) || 0)) };
-        // The first row leads; keep it first so the rest always lands on row 2.
+        // One part can't be more than the whole bill.
+        const part = Math.min(grandTotal, Math.max(0, Number(next[typed].amount) || 0));
+        next[typed] = { ...next[typed], amount: part };
+        next[other] = { ...next[other], amount: grandTotal - part };
       }
       return next;
     });
@@ -635,15 +637,19 @@ export const PosBillingPage: React.FC = () => {
       discountReason: item.itemDiscountReason,
     }));
 
+    // A split part left at ₹0 is not a payment (the database refuses ₹0 rows).
+    const paidSplits = paymentSplits.filter((sp) => (Number(sp.amount) || 0) > 0);
+    const usedSplits = paidSplits.length > 0 ? paidSplits : paymentSplits.slice(0, 1);
+
     // Primary payment method label
     const primaryMethod =
-      paymentSplits.length > 1
+      usedSplits.length > 1
         ? 'SPLIT'
-        : (paymentSplits[0]?.method as any) || 'UPI';
+        : (usedSplits[0]?.method as any) || 'UPI';
 
     // Cash received / change go on the cash row; the UPI ID picked in the
     // pop-up goes on the UPI rows (shown in the app, never printed).
-    const tenders = paymentSplits.map((sp) =>
+    const tenders = usedSplits.map((sp) =>
       sp.method === 'CASH' && numCashTendered > 0
         ? { ...sp, tendered: numCashTendered, change: changeToReturn }
         : sp.method === 'UPI' && upiAccount
@@ -695,7 +701,7 @@ export const PosBillingPage: React.FC = () => {
           changeAmount: changeToReturn,
           notes: `In-store POS bill. Channel: OFFLINE. ${
             effectiveDiscountReason ? `Discount: [${effectiveDiscountReason}]. ` : ''
-          }Tender: ${paymentSplits
+          }Tender: ${usedSplits
             .map((s) => `${s.method}: ₹${s.method === 'CARD' ? s.amount + cardExtraFor(s.amount, cardChargePct) : s.amount}`)
             .join(', ')}${cardCharge > 0 ? ` (card extra ${formatRate(cardChargePct)}%: ₹${cardCharge})` : ''}`,
         }, billedAtIso);
