@@ -10,7 +10,8 @@ import { useUpiAccounts } from '../../api/upi';
 import { usePaged } from '../../components/ui/Pagination';
 import { BarcodeSvg } from '../../components/common/BarcodeSvg';
 import { BillQr } from '../../components/common/BillQr';
-import { slabTaxRate, taxFor, splitCgstSgst, formatRate } from '../../utils/tax';
+import { slabTaxRate, taxInside, cardExtraFor, splitCgstSgst, formatRate, billTaxableValue, billAmountBeforeCardExtra } from '../../utils/tax';
+import { istToday, toIstDateTime } from '../../utils/formatters';
 import { isValidGstin, normalizeGstin } from '../../utils/gstin';
 import { singleItemVariant, variantLabel } from '../../utils/singleItem';
 import { isLowStock } from '../../utils/stock';
@@ -69,6 +70,8 @@ export const PosBillingPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [activeCategory, setActiveCategory] = useState('ALL');
+  // Size filter: 'ALL', or one size - shows products with that size in stock.
+  const [activeSize, setActiveSize] = useState('ALL');
 
   // Customer Management
   const [selectedCustomerId, setSelectedCustomerId] = useState(
@@ -96,6 +99,11 @@ export const PosBillingPage: React.FC = () => {
   const [customTaxRate, setCustomTaxRate] = useState<number | null>(null);
   const [isEditingTax, setIsEditingTax] = useState(false);
   const [customTaxInput, setCustomTaxInput] = useState('');
+
+  // OWNER-only custom bill date: the bill works as usual, but is saved with
+  // this date and time (IST, "YYYY-MM-DDTHH:mm"). Turns off after each bill.
+  const [customDateOn, setCustomDateOn] = useState(false);
+  const [customDateValue, setCustomDateValue] = useState('');
 
   // Item-level Discount Modal State
   const [itemDiscountTarget, setItemDiscountTarget] = useState<CartItem | null>(null);
@@ -138,6 +146,27 @@ export const PosBillingPage: React.FC = () => {
     return ['ALL', ...Array.from(cats).sort()];
   }, [products, dbCategories]);
 
+  // Every size in the catalogue, in shop order: XS S M L XL XXL 3XL..., then
+  // numbers low to high, then anything else A-Z.
+  const sizes = useMemo(() => {
+    const all = new Set<string>();
+    products.forEach((p) => p.variants.forEach((v) => v.size && all.add(v.size)));
+    const LETTER = ['XXXS', 'XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL', '2XL', 'XXXL', '3XL', '4XL', '5XL', '6XL'];
+    const rank = (sz: string): [number, number, string] => {
+      const up = sz.toUpperCase().trim();
+      const li = LETTER.indexOf(up);
+      if (li >= 0) return [0, li, up];
+      const n = parseFloat(up);
+      if (Number.isFinite(n)) return [1, n, up];
+      return [2, 0, up];
+    };
+    return Array.from(all).sort((a, b) => {
+      const [ga, na, sa] = rank(a);
+      const [gb, nb, sb] = rank(b);
+      return ga - gb || na - nb || sa.localeCompare(sb);
+    });
+  }, [products]);
+
   const selectedCustomer = customers.find((c) => c.id === selectedCustomerId);
 
   // Settings load after this screen opens: an untouched empty bill picks up
@@ -179,9 +208,13 @@ export const PosBillingPage: React.FC = () => {
         activeCategory === 'ALL' ||
         (p.categories || [p.category]).some((name) => name.toUpperCase() === activeCategory);
 
-      return matchesSearch && matchesCat;
+      // Size: the product has that size with stock left.
+      const matchesSize =
+        activeSize === 'ALL' || p.variants.some((v) => v.size === activeSize && v.stock > 0);
+
+      return matchesSearch && matchesCat && matchesSize;
     });
-  }, [products, search, activeCategory]);
+  }, [products, search, activeCategory, activeSize]);
 
   // One page of products at a time on the counter.
   const productPage = usePaged(filteredProducts, 24);
@@ -205,18 +238,29 @@ export const PosBillingPage: React.FC = () => {
   }, [subtotalAfterItemDisc, discountType, discountValue]);
 
   const totalDiscountAmount = itemDiscountsTotal + billDiscountAmount;
-  const taxableAmount = Math.max(0, grossSubtotal - totalDiscountAmount);
-  // GST slab is decided on the whole bill's taxable value after all discounts.
-  const slabRate = slabTaxRate(taxableAmount, settings);
+  // GST is INSIDE the final amount: 1300 - 200 discount = 1100 to pay, and the
+  // GST is taken out of the 1100 (taxable 1048 + GST 52). The slab is picked
+  // from that final amount. The database works it out the same way.
+  const grandTotal = Math.max(0, grossSubtotal - totalDiscountAmount);
+  const slabRate = slabTaxRate(grandTotal, settings);
   const taxRate = customTaxRate ?? slabRate;
-  const taxAmount = taxFor(taxableAmount, taxRate);
-  const grandTotal = taxableAmount + taxAmount;
+  const taxAmount = taxInside(grandTotal, taxRate);
+  const taxableAmount = grandTotal - taxAmount;
   const totalItemCount = cart.reduce((sum, i) => sum + i.quantity, 0);
 
-  // Split payment totals
+  // Split payment totals. Every amount here is a part of the bill; the card
+  // extra (Settings -> Card) goes on top of the card part only.
   const amountPaid = useMemo(() => {
     return paymentSplits.reduce((sum, s) => sum + (Number(s.amount) || 0), 0);
   }, [paymentSplits]);
+
+  const cardChargePct = Math.min(100, Math.max(0, settings.cardChargePct || 0));
+  const cardPart = paymentSplits.filter((s) => s.method === 'CARD').reduce((sum, s) => sum + (Number(s.amount) || 0), 0);
+  const cardCharge = paymentSplits
+    .filter((s) => s.method === 'CARD')
+    .reduce((sum, s) => sum + cardExtraFor(Number(s.amount) || 0, cardChargePct), 0);
+  // What the customer actually pays: the bill, plus any card extra.
+  const amountToPay = grandTotal + cardCharge;
 
   const remainingDue = Math.max(0, grandTotal - amountPaid);
 
@@ -228,9 +272,15 @@ export const PosBillingPage: React.FC = () => {
 
   // A single tender always covers the whole bill - keep it in step with the
   // total (discounts, and the tax slab flipping at the threshold, move it).
+  // A two-way split keeps adding up to the bill: the second part is the rest.
   React.useEffect(() => {
     if (paymentSplits.length === 1 && paymentSplits[0].amount !== grandTotal) {
       setPaymentSplits([{ ...paymentSplits[0], amount: grandTotal }]);
+    } else if (paymentSplits.length === 2) {
+      const rest = Math.max(0, grandTotal - (Number(paymentSplits[0].amount) || 0));
+      if (paymentSplits[1].amount !== rest) {
+        setPaymentSplits([paymentSplits[0], { ...paymentSplits[1], amount: rest }]);
+      }
     }
   }, [grandTotal, paymentSplits]);
 
@@ -335,6 +385,7 @@ export const PosBillingPage: React.FC = () => {
       setCustomDiscountReason('');
       setPaymentSplits([{ id: 'split-1', method: 'UPI', amount: 0 }]);
       setCashTendered('');
+      setCustomDateOn(false);
     }
   };
 
@@ -423,13 +474,31 @@ export const PosBillingPage: React.FC = () => {
     setPaymentSplits((prev) => prev.filter((s) => s.id !== id));
   };
 
+  // In a two-way split, typing one amount fills the other with the rest.
   const handleUpdateSplit = (
     id: string,
     updates: Partial<PaymentSplit>
   ) => {
-    setPaymentSplits((prev) =>
-      prev.map((s) => (s.id === id ? { ...s, ...updates } : s))
-    );
+    setPaymentSplits((prev) => {
+      const next = prev.map((s) => (s.id === id ? { ...s, ...updates } : s));
+      if (next.length === 2 && updates.amount !== undefined) {
+        const typed = next.findIndex((s) => s.id === id);
+        const other = typed === 0 ? 1 : 0;
+        next[other] = { ...next[other], amount: Math.max(0, grandTotal - (Number(next[typed].amount) || 0)) };
+        // The first row leads; keep it first so the rest always lands on row 2.
+      }
+      return next;
+    });
+  };
+
+  // SPLIT box: cash + UPI. The cashier types one amount; the other is the rest.
+  const handleStartSplit = () => {
+    const stamp = Date.now();
+    setPaymentSplits([
+      { id: `split-${stamp}-a`, method: 'CASH', amount: 0 },
+      { id: `split-${stamp}-b`, method: 'UPI', amount: grandTotal },
+    ]);
+    setCashTendered('');
   };
 
   const handleSetSinglePaymentMethod = (method: 'CASH' | 'UPI' | 'CARD' | 'OTHER') => {
@@ -452,6 +521,7 @@ export const PosBillingPage: React.FC = () => {
     setIsEditingTax(false);
     setPaymentSplits([{ id: 'split-1', method: 'UPI', amount: 0 }]);
     setCashTendered('');
+    setCustomDateOn(false);
     setGstEnabled(!isGuest && !!selectedCustomer?.gstin);
     setCustomerGstin(!isGuest ? selectedCustomer?.gstin || '' : '');
   };
@@ -465,6 +535,13 @@ export const PosBillingPage: React.FC = () => {
   };
 
   const canSettle = cart.length > 0 && remainingDue <= 0 && !isProcessingPayment;
+
+  // Custom date bill (OWNER): the picked IST date and time as an ISO instant.
+  const billedAtIso = useMemo(() => {
+    if (!isOwner || !customDateOn || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(customDateValue)) return null;
+    const d = new Date(`${customDateValue}:00+05:30`);
+    return isNaN(d.getTime()) ? null : d.toISOString();
+  }, [isOwner, customDateOn, customDateValue]);
   const upiAmount = paymentSplits.filter((s) => s.method === 'UPI').reduce((sum, s) => sum + (Number(s.amount) || 0), 0);
 
   // Checks before a bill can be saved; false (with a message) when it can't.
@@ -494,6 +571,11 @@ export const PosBillingPage: React.FC = () => {
         'Enter the full 15-character GSTIN (e.g. 37AABCU9603R1ZM), or turn off ADD CUSTOMER GST.',
         'error'
       );
+      return false;
+    }
+
+    if (customDateOn && !billedAtIso) {
+      store.addToast('Pick the bill date', 'Choose the date and time for this bill, or turn off CUSTOM DATE BILL.', 'warning');
       return false;
     }
     return true;
@@ -592,17 +674,22 @@ export const PosBillingPage: React.FC = () => {
           taxAmount,
           taxRate,
           taxIsCustom: customTaxRate !== null,
-          grandTotal,
+          taxInclusive: true,
+          cardCharge,
+          cardChargePct,
+          grandTotal: amountToPay,
           paymentStatus: 'PAID',
           fulfillmentStatus: 'DELIVERED', // Handed over in-store
           paymentMethod: primaryMethod,
           paymentSplits: tenders,
-          tenderedAmount: numCashTendered > 0 ? numCashTendered : grandTotal,
+          tenderedAmount: numCashTendered > 0 ? numCashTendered : amountToPay,
           changeAmount: changeToReturn,
           notes: `In-store POS bill. Channel: OFFLINE. ${
             effectiveDiscountReason ? `Discount: [${effectiveDiscountReason}]. ` : ''
-          }Tender: ${paymentSplits.map((s) => `${s.method}: ₹${s.amount}`).join(', ')}`,
-        });
+          }Tender: ${paymentSplits
+            .map((s) => `${s.method}: ₹${s.method === 'CARD' ? s.amount + cardExtraFor(s.amount, cardChargePct) : s.amount}`)
+            .join(', ')}${cardCharge > 0 ? ` (card extra ${formatRate(cardChargePct)}%: ₹${cardCharge})` : ''}`,
+        }, billedAtIso);
 
         setIsProcessingPayment(false);
         setReceiptOrder(savedBill);
@@ -727,7 +814,7 @@ export const PosBillingPage: React.FC = () => {
             className="lg:hidden bg-[#D5D5D8] text-[#111111] px-3.5 py-1.5 text-xs font-mono font-bold flex items-center gap-2 shadow-sm"
           >
             <ShoppingBag size={14} />
-            <span>BILL ({totalItemCount}) · {formatINR(grandTotal)}</span>
+            <span>BILL ({totalItemCount}) · {formatINR(amountToPay)}</span>
           </button>
 
           <Button
@@ -779,18 +866,33 @@ export const PosBillingPage: React.FC = () => {
                 </option>
               ))}
             </select>
+            <select
+              value={activeSize}
+              onChange={(e) => setActiveSize(e.target.value)}
+              aria-label="Size"
+              className="sm:w-[130px] bg-[#D5D5D8] border border-[rgba(0,0,0,0.18)] px-3 py-2 text-xs font-mono font-bold uppercase tracking-wider focus:outline-none focus:border-[#111111]"
+            >
+              <option value="ALL">ALL SIZES</option>
+              {sizes.map((sz) => (
+                <option key={sz} value={sz}>
+                  {sz}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="flex items-center justify-between font-mono text-[10px] uppercase tracking-widest text-[#4A4844] -mt-2">
             <span>
               {filteredProducts.length} product{filteredProducts.length === 1 ? '' : 's'}
               {activeCategory !== 'ALL' && ` in ${activeCategory}`}
+              {activeSize !== 'ALL' && ` · size ${activeSize} in stock`}
             </span>
-            {(search || activeCategory !== 'ALL') && (
+            {(search || activeCategory !== 'ALL' || activeSize !== 'ALL') && (
               <button
                 onClick={() => {
                   setSearch('');
                   setActiveCategory('ALL');
+                  setActiveSize('ALL');
                 }}
                 className="underline hover:text-[#111111]"
               >
@@ -801,7 +903,8 @@ export const PosBillingPage: React.FC = () => {
 
           {filteredProducts.length === 0 && (
             <div className="py-12 text-center font-mono text-xs text-[#4A4844] border border-dashed border-[rgba(0,0,0,0.18)]">
-              No products match{search ? ` "${search}"` : ''}{activeCategory !== 'ALL' ? ` in ${activeCategory}` : ''}.
+              No products match{search ? ` "${search}"` : ''}{activeCategory !== 'ALL' ? ` in ${activeCategory}` : ''}
+              {activeSize !== 'ALL' ? ` with size ${activeSize} in stock` : ''}.
             </div>
           )}
 
@@ -890,7 +993,7 @@ export const PosBillingPage: React.FC = () => {
           <div className="sticky top-0 z-20 p-3.5 border-b border-[rgba(0,0,0,0.18)] bg-[#E2E2E4] space-y-2 select-none">
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-mono uppercase tracking-widest text-[#4A4844] flex items-center gap-1.5">
-                <User size={12} /> PATRON PROFILE
+                <User size={12} /> MEMBER PROFILE
               </span>
               <div className="flex items-center gap-2">
                 <button
@@ -979,8 +1082,9 @@ export const PosBillingPage: React.FC = () => {
               </select>
             )}
 
-            {/* Customer GST (B2B) - off by default */}
+            {/* Customer GST (B2B) - off by default; OWNER: custom date bill */}
             <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="flex items-center gap-2 cursor-pointer select-none w-fit">
                 <button
                   type="button"
@@ -995,6 +1099,47 @@ export const PosBillingPage: React.FC = () => {
                 </button>
                 <span className="text-[10px] font-mono uppercase tracking-widest text-[#4A4844]">ADD CUSTOMER GST</span>
               </label>
+              {isOwner && (
+                <label className="flex items-center gap-2 cursor-pointer select-none w-fit">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={customDateOn}
+                    onClick={() => {
+                      if (!customDateOn && !customDateValue) {
+                        setCustomDateValue(toIstDateTime(new Date()).slice(0, 16).replace(' ', 'T'));
+                      }
+                      setCustomDateOn(!customDateOn);
+                    }}
+                    className={`relative w-8 h-4 border border-[#111111] transition-colors ${customDateOn ? 'bg-[#111111]' : 'bg-[#D5D5D8]'}`}
+                  >
+                    <span
+                      className={`absolute top-[1px] w-3 h-3 transition-all ${customDateOn ? 'left-[17px] bg-[#E2E2E4]' : 'left-[1px] bg-[#111111]'}`}
+                    />
+                  </button>
+                  <span className="text-[10px] font-mono uppercase tracking-widest text-[#4A4844]">CUSTOM DATE BILL</span>
+                </label>
+              )}
+              </div>
+              {isOwner && customDateOn && (
+                <div>
+                  <input
+                    type="datetime-local"
+                    value={customDateValue}
+                    onChange={(e) => setCustomDateValue(e.target.value)}
+                    aria-label="Bill date and time"
+                    className={`w-full p-2 bg-[#D5D5D8] border text-xs font-mono focus:outline-none ${
+                      billedAtIso ? 'border-[#111111]' : 'border-red-600'
+                    }`}
+                  />
+                  <div className={`text-[9px] font-mono mt-0.5 ${billedAtIso ? 'text-[#4A4844]' : 'text-red-700'}`}>
+                    {billedAtIso
+                      ? `This bill is saved with this date and time (IST) and numbered in the ${customDateValue.slice(0, 7)} series. Turns off after the bill.`
+                      : 'Pick the date and time for this bill.'}
+                    {billedAtIso && customDateValue.slice(0, 10) > istToday() ? ' Note: this date is in the future.' : ''}
+                  </div>
+                </div>
+              )}
               {gstEnabled && (
                 <div>
                   <input
@@ -1322,13 +1467,13 @@ export const PosBillingPage: React.FC = () => {
               )}
 
               <div className="flex justify-between text-[#4A4844]">
-                <span>NET TAXABLE VALUE:</span>
+                <span>TAXABLE VALUE:</span>
                 <span>{formatINR(taxableAmount)}</span>
               </div>
 
               <div className="flex justify-between items-center text-[#4A4844]">
                 <span className="flex items-center gap-1.5">
-                  GST ({formatRate(taxRate)}%{customTaxRate !== null ? ' CUSTOM' : ' SLAB'}):
+                  GST INCLUDED ({formatRate(taxRate)}%{customTaxRate !== null ? ' CUSTOM' : ' SLAB'}):
                   {isOwner && !isEditingTax && (
                     <button
                       type="button"
@@ -1381,7 +1526,7 @@ export const PosBillingPage: React.FC = () => {
                 <span>
                   CGST {formatRate(taxRate / 2)}% + SGST {formatRate(taxRate / 2)}%
                   {customTaxRate === null &&
-                    (taxableAmount <= settings.taxThreshold
+                    (grandTotal <= settings.taxThreshold
                       ? ` · BILL UP TO ${formatINR(settings.taxThreshold)}`
                       : ` · BILL ABOVE ${formatINR(settings.taxThreshold)}`)}
                 </span>
@@ -1390,15 +1535,33 @@ export const PosBillingPage: React.FC = () => {
                 </span>
               </div>
 
-              {/* DOMINANT GRAND TOTAL */}
+              {/* DOMINANT GRAND TOTAL - GST is already inside it */}
               <div className="flex justify-between items-baseline pt-2 border-t-2 border-[#111111]">
                 <span className="font-bold text-sm text-[#111111] uppercase tracking-wider">
-                  TOTAL DUE:
+                  {cardCharge > 0 ? 'BILL TOTAL:' : 'TOTAL DUE:'}
                 </span>
-                <span className="font-black text-2xl sm:text-3xl text-[#111111] tracking-tight">
+                <span className={`font-black tracking-tight text-[#111111] ${cardCharge > 0 ? 'text-lg' : 'text-2xl sm:text-3xl'}`}>
                   {formatINR(grandTotal)}
                 </span>
               </div>
+
+              {/* Card extra (Settings -> Card): only on the card part, no GST */}
+              {cardCharge > 0 && (
+                <>
+                  <div className="flex justify-between text-[#4A4844]">
+                    <span>
+                      CARD EXTRA {formatRate(cardChargePct)}%{cardPart < grandTotal ? ` ON ${formatINR(cardPart)} CARD` : ''}:
+                    </span>
+                    <span className="font-semibold text-[#111111]">+{formatINR(cardCharge)}</span>
+                  </div>
+                  <div className="flex justify-between items-baseline pt-2 border-t-2 border-[#111111]">
+                    <span className="font-bold text-sm text-[#111111] uppercase tracking-wider">TOTAL TO PAY:</span>
+                    <span className="font-black text-2xl sm:text-3xl text-[#111111] tracking-tight">
+                      {formatINR(amountToPay)}
+                    </span>
+                  </div>
+                </>
+              )}
             </div>
 
             {/* 4. MULTI-TENDER PAYMENT SECTION */}
@@ -1416,24 +1579,36 @@ export const PosBillingPage: React.FC = () => {
                 </button>
               </div>
 
-              {/* Quick 1-tap tender presets if single payment */}
-              {paymentSplits.length === 1 && (
-                <div className="grid grid-cols-4 gap-1.5">
-                  {(['UPI', 'CARD', 'CASH', 'OTHER'] as const).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => handleSetSinglePaymentMethod(m)}
-                      className={`py-1.5 px-1 border text-center font-bold text-[10px] transition-colors ${
-                        paymentSplits[0].method === m
-                          ? 'bg-[#111111] text-[#E2E2E4] border-[#111111]'
-                          : 'bg-[#D5D5D8] text-[#4A4844] border-[rgba(0,0,0,0.18)] hover:border-[#111111]'
-                      }`}
-                    >
-                      {m}
-                    </button>
-                  ))}
-                </div>
+              {/* 1-tap tender boxes; SPLIT = cash + UPI, type one, the other is the rest */}
+              <div className="grid grid-cols-5 gap-1.5">
+                {(['UPI', 'CARD', 'CASH', 'OTHER'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => handleSetSinglePaymentMethod(m)}
+                    className={`py-1.5 px-1 border text-center font-bold text-[10px] transition-colors ${
+                      paymentSplits.length === 1 && paymentSplits[0].method === m
+                        ? 'bg-[#111111] text-[#E2E2E4] border-[#111111]'
+                        : 'bg-[#D5D5D8] text-[#4A4844] border-[rgba(0,0,0,0.18)] hover:border-[#111111]'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={handleStartSplit}
+                  className={`py-1.5 px-1 border text-center font-bold text-[10px] transition-colors ${
+                    paymentSplits.length > 1
+                      ? 'bg-[#111111] text-[#E2E2E4] border-[#111111]'
+                      : 'bg-[#D5D5D8] text-[#4A4844] border-[rgba(0,0,0,0.18)] hover:border-[#111111]'
+                  }`}
+                >
+                  SPLIT
+                </button>
+              </div>
+              {paymentSplits.length === 2 && (
+                <div className="text-[9px] text-[#4A4844]">Type one amount - the other part fills in with the rest.</div>
               )}
 
               {/* Payment Splits Rows */}
@@ -1469,6 +1644,11 @@ export const PosBillingPage: React.FC = () => {
                         }
                         className="w-full bg-transparent font-bold focus:outline-none"
                       />
+                      {split.method === 'CARD' && cardChargePct > 0 && (Number(split.amount) || 0) > 0 && (
+                        <span className="shrink-0 text-[9px] text-[#4A4844]" title="Card extra from Settings -> Card">
+                          +{formatINR(cardExtraFor(Number(split.amount) || 0, cardChargePct))} = {formatINR((Number(split.amount) || 0) + cardExtraFor(Number(split.amount) || 0, cardChargePct))} ON MACHINE
+                        </span>
+                      )}
                     </div>
 
                     {paymentSplits.length > 1 && (
@@ -1511,8 +1691,8 @@ export const PosBillingPage: React.FC = () => {
 
               {/* Dynamic Status: Paid vs Remaining Due */}
               <div className="pt-1 flex items-center justify-between text-[11px] font-bold">
-                <span className="text-[#4A4844]">TOTAL TENDERED:</span>
-                <span>{formatINR(amountPaid)}</span>
+                <span className="text-[#4A4844]">TOTAL TENDERED{cardCharge > 0 ? ' (WITH CARD EXTRA)' : ''}:</span>
+                <span>{formatINR(amountPaid + cardCharge)}</span>
               </div>
 
               {remainingDue > 0 && (
@@ -1544,7 +1724,7 @@ export const PosBillingPage: React.FC = () => {
                 ) : (
                   <>
                     <Printer size={16} />
-                    <span>{printOnPay ? 'PAY & PRINT' : 'PAY & SAVE'} [{formatINR(grandTotal)}]</span>
+                    <span>{printOnPay ? 'PAY & PRINT' : 'PAY & SAVE'} [{formatINR(amountToPay)}]</span>
                     <kbd className="ml-1 px-1 border border-[#E2E2E4]/40 text-[10px] font-mono opacity-70">F2</kbd>
                   </>
                 )}
@@ -1567,6 +1747,11 @@ export const PosBillingPage: React.FC = () => {
               {remainingDue > 0 && cart.length > 0 && (
                 <div className="text-[10px] text-center text-rose-600 font-mono">
                   * Full amount must be tendered to settle bill.
+                </div>
+              )}
+              {billedAtIso && cart.length > 0 && (
+                <div className="text-[10px] text-center font-mono font-bold text-[#111111]">
+                  CUSTOM DATE: {customDateValue.replace('T', ' ')} IST
                 </div>
               )}
             </div>
@@ -1792,10 +1977,31 @@ export const PosBillingPage: React.FC = () => {
                     <span>-{formatINR(receiptOrder.discount)}</span>
                   </div>
                 )}
+                {receiptOrder.taxInclusive && (
+                  <div className="flex justify-between text-[#4A4844]">
+                    <span>TAXABLE VALUE:</span>
+                    <span>{formatINR(billTaxableValue(receiptOrder))}</span>
+                  </div>
+                )}
                 <div className="flex justify-between text-[#4A4844]">
-                  <span>GST ({formatRate(receiptOrder.taxRate ?? 0)}%{receiptOrder.taxIsCustom ? ' CUSTOM' : ''}):</span>
+                  <span>
+                    GST{receiptOrder.taxInclusive ? ' INCLUDED' : ''} ({formatRate(receiptOrder.taxRate ?? 0)}%
+                    {receiptOrder.taxIsCustom ? ' CUSTOM' : ''}):
+                  </span>
                   <span>{formatINR(receiptOrder.taxAmount)}</span>
                 </div>
+                {(receiptOrder.cardCharge || 0) > 0 && (
+                  <>
+                    <div className="flex justify-between text-[#4A4844] border-t border-[rgba(0,0,0,0.18)] pt-1">
+                      <span>BILL TOTAL:</span>
+                      <span>{formatINR(billAmountBeforeCardExtra(receiptOrder))}</span>
+                    </div>
+                    <div className="flex justify-between text-[#4A4844]">
+                      <span>CARD EXTRA ({formatRate(receiptOrder.cardChargePct || 0)}%):</span>
+                      <span>+{formatINR(receiptOrder.cardCharge || 0)}</span>
+                    </div>
+                  </>
+                )}
                 <div className="flex justify-between font-black text-base border-t border-[#111111] pt-1 text-[#111111]">
                   <span>TOTAL PAID:</span>
                   <span>{formatINR(receiptOrder.grandTotal)}</span>
