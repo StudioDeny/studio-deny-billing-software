@@ -1,1073 +1,558 @@
-import React, { useState, useMemo } from 'react';
-import { useSearchParams, useNavigate } from 'react-router-dom';
-import { useStore } from '../../services/store';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { useStore, store } from '../../services/store';
 import { Button } from '../../components/ui/Button';
 import { formatINR } from '../../utils/formatters';
 import { BarcodeSvg } from '../../components/common/BarcodeSvg';
-import { ClothingCategory, TagFormat } from '../../types';
-import {
-  Tag,
-  Printer,
-  Sparkles,
-  Layers,
-  Shirt,
-  Scissors,
-  Check,
-  RefreshCw,
-  Sliders,
-  Copy,
-  Plus,
-  Trash2,
-  ExternalLink,
-  ArrowLeft,
-  Grid,
-} from 'lucide-react';
+import { compareSizes } from '../../utils/sizes';
+import { Product, TagFormat } from '../../types';
+import { Printer, Search, Tag, RefreshCw } from 'lucide-react';
 
-interface TagVariantItem {
+// Price tags: pick a product and every colour x size is filled in - its SKU
+// (the barcode), price and MRP, and as many tags as there are pieces in
+// stock. Rows without a SKU get a short saved code (SD000001...) the first
+// time the product is opened here; scanning that tag at the billing counter
+// adds that exact colour and size to the bill.
+
+interface TagRow {
   id: string;
   sku: string;
   color: string;
   size: string;
   mrp: number;
   price: number;
-  printQty: number;
+  stock: number;
+  tags: number;
 }
 
-const CATEGORY_PRESETS: Record<
-  ClothingCategory,
-  {
-    label: string;
-    icon: string;
-    defaultFabric: string;
-    defaultFit: string;
-    sizes: string[];
-    defaultCare: string[];
-  }
-> = {
-  'T-SHIRTS': {
-    label: 'T-SHIRTS & TEES',
-    icon: '👕',
-    defaultFabric: '100% Combed Cotton · 260 GSM Heavyweight',
-    defaultFit: 'Oversized Streetwear Fit · Drop Shoulder',
-    sizes: ['XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL'],
-    defaultCare: ['30°C Machine Wash', 'Do Not Bleach', 'Warm Iron Inside Out', 'Line Dry In Shade'],
-  },
-  'SHIRTS': {
-    label: 'WOVEN SHIRTS',
-    icon: '👔',
-    defaultFabric: '100% Oxford Cotton / Pure Linen Blend',
-    defaultFit: 'Relaxed Resort Fit · Cuban Collar',
-    sizes: ['38 (S)', '40 (M)', '42 (L)', '44 (XL)', '46 (XXL)'],
-    defaultCare: ['Gentle Machine Wash', 'Do Not Tumble Dry', 'Warm Iron', 'Dry Clean Safe'],
-  },
-  'JEANS': {
-    label: 'DENIM & JEANS',
-    icon: '👖',
-    defaultFabric: '100% Cotton · 14.5oz Japanese Raw Selvedge Denim',
-    defaultFit: 'Straight Cut · Articulated Knee · High Rise',
-    sizes: ['28/30', '30/32', '32/32', '34/32', '36/34', '38/34'],
-    defaultCare: ['Wash Rare & Cold', 'Turn Inside Out', 'Do Not Tumble Dry', 'Dries Naturally'],
-  },
-  'FOOTWEAR': {
-    label: 'FOOTWEAR & SNEAKERS',
-    icon: '👟',
-    defaultFabric: 'Full-Grain Calfskin Leather & Breathable Mesh',
-    defaultFit: 'Vibram® Custom Lugged Outsole · OrthoLite® Insole',
-    sizes: ['UK 6 / EU 40', 'UK 7 / EU 41', 'UK 8 / EU 42', 'UK 9 / EU 43', 'UK 10 / EU 44', 'UK 11 / EU 45'],
-    defaultCare: ['Wipe With Damp Cloth', 'Use Leather Conditioner', 'Store In Dustbag', 'Keep Dry'],
-  },
-  'HOODIES': {
-    label: 'HOODIES & SWEATS',
-    icon: '🧥',
-    defaultFabric: '450 GSM French Terry Cotton · Fleece Lined',
-    defaultFit: 'Boxy Cropped Silhouette · Double Layer Hood',
-    sizes: ['S', 'M', 'L', 'XL', 'XXL'],
-    defaultCare: ['Cold Delicate Cycle', 'Do Not Wring', 'Flat Dry Only', 'Iron Low Heat'],
-  },
-  'JACKETS': {
-    label: 'JACKETS & OUTERWEAR',
-    icon: '🦺',
-    defaultFabric: '3-Layer Weatherproof Ripstop Nylon · Teflon Finish',
-    defaultFit: 'Modular Tech Silhouette · Fidlock Magnetic Latches',
-    sizes: ['M', 'L', 'XL'],
-    defaultCare: ['Spot Clean Only', 'Do Not Dry Clean', 'No Bleach', 'Air Dry Outdoors'],
-  },
-  'PANTS': {
-    label: 'CARGO & PANTS',
-    icon: '🩳',
-    defaultFabric: 'Articulated Cotton Twill · Reinforced Seat',
-    defaultFit: 'Tapered Utility Cargo · 8 Pockets',
-    sizes: ['30', '32', '34', '36'],
-    defaultCare: ['30°C Normal Wash', 'Wash With Similar Colors', 'Tumble Dry Low'],
-  },
-  'ACCESSORIES': {
-    label: 'ACCESSORIES & JEWELRY',
-    icon: '🧢',
-    defaultFabric: 'Hallmarked 925 Sterling Silver / Heavy Twill',
-    defaultFit: 'Engineered Precision Finish',
-    sizes: ['ONE SIZE', 'Size 8', 'Size 9', 'Size 10', 'Size 11'],
-    defaultCare: ['Wipe With Microfiber', 'Keep Away From Harsh Solvents'],
-  },
-};
+const FORMATS: { id: TagFormat; title: string; size: string }[] = [
+  { id: 'HANG_TAG', title: 'HANG TAG', size: '52 × 105 mm' },
+  { id: 'STICKER', title: 'STICKER', size: '50 × 30 mm' },
+  { id: 'SHOEBOX', title: 'BOX LABEL', size: '90 × 55 mm' },
+];
+
+// MM/YYYY in IST.
+function thisMonth(): string {
+  const [y, m] = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit' })
+    .format(new Date())
+    .split('-');
+  return `${m}/${y}`;
+}
+
+// MRP is the compare-at price when one is saved; with none, the selling
+// price is the MRP. It is never made up.
+function rowsFor(p: Product | undefined): TagRow[] {
+  if (!p) return [];
+  return [...p.variants]
+    .sort((a, b) => a.color.localeCompare(b.color) || compareSizes(a.size, b.size))
+    .map((v) => ({
+      id: v.id,
+      sku: v.sku,
+      color: v.color,
+      size: v.size,
+      mrp: Math.max(v.compareAtPrice ?? p.compareAtPrice ?? v.price, v.price),
+      price: v.price,
+      stock: Math.max(0, v.stock),
+      tags: Math.max(0, v.stock),
+    }));
+}
+
+const fieldCls =
+  'w-full p-2 bg-[#E2E2E4] border border-[rgba(0,0,0,0.18)] text-xs font-mono focus:bg-[#D5D5D8] focus:outline-none focus:border-[#111111]';
+const labelCls = 'block text-[10px] text-[#4A4844] uppercase mb-1';
 
 export const PriceTagGeneratorPage: React.FC = () => {
   const [searchParams] = useSearchParams();
-  const navigate = useNavigate();
   const { products, settings } = useStore();
 
-  const preselectedProdId = searchParams.get('productId') || '';
-  const initialProduct = products.find((p) => p.id === preselectedProdId) || products[0];
+  // Only products with colour x size rows can have tags.
+  const sellable = useMemo(() => products.filter((p) => p.variants.length > 0), [products]);
 
-  // Selected Category
-  const [selectedCategory, setSelectedCategory] = useState<ClothingCategory>(
-    (initialProduct?.category.toUpperCase().includes('SHIRT')
-      ? initialProduct.category.toUpperCase().includes('T-')
-        ? 'T-SHIRTS'
-        : 'SHIRTS'
-      : initialProduct?.category.toUpperCase().includes('JEAN') || initialProduct?.category.toUpperCase().includes('PANT')
-      ? 'JEANS'
-      : initialProduct?.category.toUpperCase().includes('HOOD')
-      ? 'HOODIES'
-      : initialProduct?.category.toUpperCase().includes('JACKET')
-      ? 'JACKETS'
-      : initialProduct?.category.toUpperCase().includes('FOOT') || initialProduct?.category.toUpperCase().includes('SHOE')
-      ? 'FOOTWEAR'
-      : 'T-SHIRTS') as ClothingCategory
-  );
+  const [productId, setProductId] = useState(searchParams.get('productId') || '');
+  const product = sellable.find((p) => p.id === productId);
+  const [productSearch, setProductSearch] = useState('');
 
-  // Layout Format
   const [tagFormat, setTagFormat] = useState<TagFormat>('HANG_TAG');
+  const [brandName, setBrandName] = useState('');
+  const [productName, setProductName] = useState('');
+  const [categoryName, setCategoryName] = useState('');
+  const [material, setMaterial] = useState('');
+  const [madeIn, setMadeIn] = useState('MADE IN INDIA');
+  const [monthMade, setMonthMade] = useState(thisMonth);
+  const [rows, setRows] = useState<TagRow[]>([]);
+  const [previewIndex, setPreviewIndex] = useState(0);
+  const [makingCodes, setMakingCodes] = useState(false);
 
-  // Product Core Info
-  const [productName, setProductName] = useState(initialProduct?.name || 'DENY OVERSIZED TEE');
-  const [brandName, setBrandName] = useState(settings.storeName || 'STUDIO DENY');
-  const [collectionName, setCollectionName] = useState(initialProduct?.collection || 'CORE');
-  const [fabricSpecs, setFabricSpecs] = useState(
-    CATEGORY_PRESETS[selectedCategory]?.defaultFabric || '100% Combed Cotton'
-  );
-  const [garmentFit, setGarmentFit] = useState(
-    CATEGORY_PRESETS[selectedCategory]?.defaultFit || 'Oversized Streetwear Fit'
-  );
-  const [countryOfOrigin, setCountryOfOrigin] = useState('MADE IN INDIA');
-  const [mfdDate, setMfdDate] = useState('09/2026');
+  // Brand from Settings -> Business profile once it has loaded.
+  useEffect(() => {
+    if (!brandName) setBrandName(settings.bill.companyName || 'STUDIO DENY');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.bill.companyName]);
 
-  // Multi-variant tag generation list
-  const [variantList, setVariantList] = useState<TagVariantItem[]>(() => {
-    if (initialProduct?.variants && initialProduct.variants.length > 0) {
-      return initialProduct.variants.map((v) => ({
-        id: v.id,
-        sku: v.sku,
-        color: v.color,
-        size: v.size,
-        mrp: initialProduct.compareAtPrice || Math.round(v.price * 1.25),
-        price: v.price,
-        printQty: 2,
-      }));
+  // Picking a product fills everything in, and makes SKU codes for any
+  // colour x size that has none yet (saved, so they never change).
+  useEffect(() => {
+    if (!product) return;
+    setProductName(product.name);
+    setCategoryName(product.category);
+    setMaterial(product.material || '');
+    setRows(rowsFor(product));
+    setPreviewIndex(0);
+    if (product.variants.some((v) => !v.sku)) {
+      setMakingCodes(true);
+      store
+        .ensureVariantSkus(product.id)
+        .catch((err) =>
+          store.addToast('Barcodes Not Made', err instanceof Error ? err.message : 'Could not make the SKU codes.', 'error')
+        )
+        .finally(() => setMakingCodes(false));
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [product?.id]);
 
-    return [
-      { id: 'v-s', sku: 'DNY-TEE-001-S', color: 'Stealth Black', size: 'S', mrp: 3490, price: 2490, printQty: 2 },
-      { id: 'v-m', sku: 'DNY-TEE-001-M', color: 'Stealth Black', size: 'M', mrp: 3490, price: 2490, printQty: 4 },
-      { id: 'v-l', sku: 'DNY-TEE-001-L', color: 'Stealth Black', size: 'L', mrp: 3490, price: 2490, printQty: 4 },
-      { id: 'v-xl', sku: 'DNY-TEE-001-XL', color: 'Stealth Black', size: 'XL', mrp: 3490, price: 2490, printQty: 2 },
-    ];
-  });
+  // When the new SKU codes arrive, put them on the rows (tag counts stay).
+  useEffect(() => {
+    if (!product) return;
+    const skuById = new Map(product.variants.map((v) => [v.id, v.sku]));
+    setRows((prev) => prev.map((r) => (skuById.get(r.id) && !r.sku ? { ...r, sku: skuById.get(r.id) as string } : r)));
+  }, [product]);
 
-  // Selected single variant for live preview focus
-  const [previewVariantIndex, setPreviewVariantIndex] = useState(0);
+  const q = productSearch.trim().toLowerCase();
+  const matches = useMemo(
+    () =>
+      sellable
+        .filter(
+          (p) =>
+            !q ||
+            p.name.toLowerCase().includes(q) ||
+            p.category.toLowerCase().includes(q) ||
+            p.variants.some((v) => v.sku.toLowerCase().includes(q))
+        )
+        .slice(0, 40),
+    [sellable, q]
+  );
 
-  // Quick switch product from catalog
-  const handleLoadProduct = (prodId: string) => {
-    const prod = products.find((p) => p.id === prodId);
-    if (!prod) return;
+  const setTags = (id: string, n: number) =>
+    setRows((prev) => prev.map((r) => (r.id === id ? { ...r, tags: Math.max(0, Math.min(999, Math.floor(n) || 0)) } : r)));
+  const setAllTags = (how: 'STOCK' | 'ONE' | 'NONE') =>
+    setRows((prev) => prev.map((r) => ({ ...r, tags: how === 'STOCK' ? r.stock : how === 'ONE' ? 1 : 0 })));
 
-    setProductName(prod.name);
-    setCollectionName(prod.collection);
+  const totalTags = rows.reduce((s, r) => s + r.tags, 0);
+  const printable = rows.filter((r) => r.tags > 0 && r.sku);
+  const missingCodes = rows.some((r) => r.tags > 0 && !r.sku);
+  const preview = rows[previewIndex] || rows[0];
 
-    // Guess category
-    let cat: ClothingCategory = 'T-SHIRTS';
-    const cUpper = prod.category.toUpperCase();
-    if (cUpper.includes('T-SHIRT') || cUpper.includes('TEE')) cat = 'T-SHIRTS';
-    else if (cUpper.includes('SHIRT')) cat = 'SHIRTS';
-    else if (cUpper.includes('JEAN') || cUpper.includes('PANT')) cat = 'JEANS';
-    else if (cUpper.includes('HOOD')) cat = 'HOODIES';
-    else if (cUpper.includes('JACKET')) cat = 'JACKETS';
-    else if (cUpper.includes('FOOT') || cUpper.includes('SHOE')) cat = 'FOOTWEAR';
-    else if (cUpper.includes('ACC') || cUpper.includes('JEWEL') || cUpper.includes('CAP')) cat = 'ACCESSORIES';
-
-    setSelectedCategory(cat);
-    setFabricSpecs(CATEGORY_PRESETS[cat].defaultFabric);
-    setGarmentFit(CATEGORY_PRESETS[cat].defaultFit);
-
-    setVariantList(
-      prod.variants.map((v) => ({
-        id: v.id,
-        sku: v.sku,
-        color: v.color,
-        size: v.size,
-        mrp: prod.compareAtPrice || Math.round(v.price * 1.25),
-        price: v.price,
-        printQty: Math.max(1, Math.min(10, v.stock)),
-      }))
-    );
-    setPreviewVariantIndex(0);
-  };
-
-  // Switch category presets
-  const handleSelectCategory = (cat: ClothingCategory) => {
-    setSelectedCategory(cat);
-    setFabricSpecs(CATEGORY_PRESETS[cat].defaultFabric);
-    setGarmentFit(CATEGORY_PRESETS[cat].defaultFit);
-
-    // Auto-adjust format recommendation for footwear
-    if (cat === 'FOOTWEAR' && tagFormat === 'HANG_TAG') {
-      setTagFormat('SHOEBOX');
-    } else if (cat !== 'FOOTWEAR' && tagFormat === 'SHOEBOX') {
-      setTagFormat('HANG_TAG');
-    }
-  };
-
-  // Add a new variant row manually
-  const handleAddVariantRow = () => {
-    const nextSize = CATEGORY_PRESETS[selectedCategory]?.sizes[variantList.length % CATEGORY_PRESETS[selectedCategory].sizes.length] || 'L';
-    const newSku = `${productName.substring(0, 3).toUpperCase()}-${selectedCategory.substring(0, 3)}-${nextSize}`;
-    setVariantList((prev) => [
-      ...prev,
-      {
-        id: `var-${Date.now()}`,
-        sku: newSku,
-        color: 'Pure Black',
-        size: nextSize,
-        mrp: 3490,
-        price: 2490,
-        printQty: 2,
-      },
-    ]);
-  };
-
-  const handleRemoveVariantRow = (id: string) => {
-    if (variantList.length <= 1) return;
-    setVariantList((prev) => prev.filter((v) => v.id !== id));
-    setPreviewVariantIndex(0);
-  };
-
-  const handleUpdateVariantField = (
-    id: string,
-    field: keyof TagVariantItem,
-    value: any
-  ) => {
-    setVariantList((prev) =>
-      prev.map((v) => (v.id === id ? { ...v, [field]: value } : v))
-    );
-  };
-
-  // Total tags in batch
-  const totalTagsInBatch = useMemo(() => {
-    return variantList.reduce((sum, v) => sum + (Number(v.printQty) || 0), 0);
-  }, [variantList]);
-
-  // Array of all tags expanded by quantity for batch print view
-  const expandedBatchTags = useMemo(() => {
-    const list: TagVariantItem[] = [];
-    variantList.forEach((v) => {
-      const qty = Math.max(1, Number(v.printQty) || 1);
-      for (let i = 0; i < qty; i++) {
-        list.push(v);
-      }
+  // Every tag, repeated by its count, for the print sheet.
+  const sheet = useMemo(() => {
+    const list: TagRow[] = [];
+    printable.forEach((r) => {
+      for (let i = 0; i < r.tags; i++) list.push(r);
     });
     return list;
-  }, [variantList]);
+  }, [printable]);
 
-  const activePreviewVariant = variantList[previewVariantIndex] || variantList[0];
-
-  // Browser Print trigger
-  const handleTriggerPrint = () => {
+  const handlePrint = () => {
+    if (missingCodes) {
+      store.addToast('Barcodes Not Ready', 'Some sizes have no SKU code yet. Wait a moment, or open the product again.', 'warning');
+      return;
+    }
+    if (sheet.length === 0) {
+      store.addToast('No Tags To Print', 'Set how many tags you want for at least one size.', 'warning');
+      return;
+    }
     window.print();
   };
 
+  const colorText = (r: TagRow) => r.color || '—';
+
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
-      {/* Top Header Bar */}
+      {/* Header */}
       <div className="border-b border-[rgba(0,0,0,0.18)] pb-5 flex flex-col sm:flex-row sm:items-end justify-between gap-4 no-print">
         <div>
-          <div className="flex items-center gap-2 text-[10px] font-mono uppercase tracking-widest text-[#4A4844]">
-            <button
-              onClick={() => navigate('/products')}
-              className="hover:text-[#111111] flex items-center gap-1"
-            >
-              <ArrowLeft size={12} /> CATALOG
-            </button>
-            <span>/</span>
-            <span>SMART LABELING ENGINE</span>
-          </div>
-          <h1 className="font-display text-2xl sm:text-4xl font-extrabold tracking-tight text-[#111111] mt-1">
-            CLOTHING PRICE TAG GENERATOR
-          </h1>
+          <div className="text-[10px] font-mono uppercase tracking-widest text-[#4A4844]">BARCODES & PRICES</div>
+          <h1 className="font-display text-2xl sm:text-4xl font-extrabold tracking-tight text-[#111111] mt-1">PRICE TAGS</h1>
           <p className="text-xs font-mono text-[#4A4844] mt-1">
-            Automated Barcode & Price Tag Formatting for T-Shirts, Shirts, Jeans, Footwear & Outerwear
+            Pick a product - every size gets its barcode, price and tag count. Scanning a tag at the counter adds that size
+            to the bill.
           </p>
         </div>
-
-        <div className="flex items-center gap-2">
-          <Button
-            variant="secondary"
-            size="md"
-            onClick={() => handleLoadProduct(products[0]?.id)}
-            icon={<RefreshCw size={14} />}
-          >
-            RESET TEMPLATE
+        {product && (
+          <Button variant="primary" size="md" onClick={handlePrint} icon={<Printer size={15} />}>
+            PRINT {sheet.length} TAG{sheet.length === 1 ? '' : 'S'}
           </Button>
-
-          <Button
-            variant="primary"
-            size="md"
-            onClick={handleTriggerPrint}
-            icon={<Printer size={15} />}
-          >
-            PRINT {totalTagsInBatch} PRICE TAGS
-          </Button>
-        </div>
+        )}
       </div>
 
-      {/* Main Grid: Configuration Form (Left) vs Live Print Preview (Right) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        {/* =========================================================================
-            LEFT COLUMN (COL 7): CLOTHING SPECIFICATIONS & BATCH MATRIX
-        ========================================================================= */}
-        <div className="lg:col-span-7 space-y-6 no-print">
-          {/* 1. CLOTHING CATEGORY PRESET SELECTOR */}
-          <div className="bg-[#D5D5D8] border border-[rgba(0,0,0,0.18)] p-4 sm:p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-mono uppercase tracking-widest text-[#4A4844] font-bold">
-                1. SELECT CLOTHING SILHOUETTE
-              </span>
-              <span className="text-[10px] font-mono text-[#4A4844]">
-                Tailors legal metrology, sizing & fabric specs
-              </span>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start no-print">
+        {/* LEFT: product, sizes, details */}
+        <div className="lg:col-span-7 space-y-5">
+          {/* 1. Product */}
+          <div className="bg-[#D5D5D8] border border-[rgba(0,0,0,0.18)] p-4 sm:p-5 space-y-3 font-mono">
+            <div className="text-[10px] uppercase tracking-widest text-[#4A4844] font-bold">1. PRODUCT</div>
+            <div className="flex items-center gap-2 bg-[#E2E2E4] px-3 py-2 border border-[rgba(0,0,0,0.18)] focus-within:border-[#111111]">
+              <Search size={14} className="text-[#4A4844] shrink-0" />
+              <input
+                type="text"
+                value={productSearch}
+                onChange={(e) => setProductSearch(e.target.value)}
+                placeholder="Search product name, category or SKU..."
+                className="w-full bg-transparent text-xs focus:outline-none placeholder:text-[#4A4844]"
+              />
             </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              {(Object.keys(CATEGORY_PRESETS) as ClothingCategory[]).map((cat) => (
-                <button
-                  key={cat}
-                  onClick={() => handleSelectCategory(cat)}
-                  className={`p-2.5 text-left border font-mono transition-all ${
-                    selectedCategory === cat
-                      ? 'bg-[#111111] text-[#E2E2E4] border-[#111111] font-bold shadow-subtle'
-                      : 'bg-[#D5D5D8] text-[#111111] border-[rgba(0,0,0,0.18)] hover:border-[#111111]'
-                  }`}
-                >
-                  <div className="text-base">{CATEGORY_PRESETS[cat].icon}</div>
-                  <div className="text-xs mt-1 uppercase truncate">{cat}</div>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* 2. PRODUCT & GARMENT METRICS */}
-          <div className="bg-[#D5D5D8] border border-[rgba(0,0,0,0.18)] p-4 sm:p-5 space-y-4">
-            <div className="flex items-center justify-between border-b border-[rgba(0,0,0,0.1)] pb-2.5">
-              <span className="text-[10px] font-mono uppercase tracking-widest text-[#4A4844] font-bold">
-                2. PRODUCT & BRAND METADATA
-              </span>
-
-              {/* Fast Import From Catalog */}
-              <div className="flex items-center gap-1.5 text-xs font-mono">
-                <span className="text-[#4A4844] text-[10px]">IMPORT CATALOG:</span>
-                <select
-                  onChange={(e) => handleLoadProduct(e.target.value)}
-                  className="bg-[#D5D5D8] border border-[rgba(0,0,0,0.18)] p-1 text-[11px] font-mono focus:outline-none"
-                >
-                  {products.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({p.sku})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 font-mono text-xs">
-              <div>
-                <label className="block text-[10px] text-[#4A4844] uppercase mb-1">Brand Name</label>
-                <input
-                  type="text"
-                  value={brandName}
-                  onChange={(e) => setBrandName(e.target.value)}
-                  className="w-full p-2 bg-[#E2E2E4] border border-[rgba(0,0,0,0.18)] text-xs font-bold uppercase focus:bg-[#D5D5D8] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[10px] text-[#4A4844] uppercase mb-1">Style / Product Name</label>
-                <input
-                  type="text"
-                  value={productName}
-                  onChange={(e) => setProductName(e.target.value)}
-                  className="w-full p-2 bg-[#E2E2E4] border border-[rgba(0,0,0,0.18)] text-xs font-bold uppercase focus:bg-[#D5D5D8] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[10px] text-[#4A4844] uppercase mb-1">Fabric Composition & GSM</label>
-                <input
-                  type="text"
-                  value={fabricSpecs}
-                  onChange={(e) => setFabricSpecs(e.target.value)}
-                  placeholder="e.g. 100% Combed Cotton 260 GSM"
-                  className="w-full p-2 bg-[#E2E2E4] border border-[rgba(0,0,0,0.18)] text-xs focus:bg-[#D5D5D8] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[10px] text-[#4A4844] uppercase mb-1">Silhouette & Fit Pattern</label>
-                <input
-                  type="text"
-                  value={garmentFit}
-                  onChange={(e) => setGarmentFit(e.target.value)}
-                  placeholder="e.g. Oversized Drop-Shoulder"
-                  className="w-full p-2 bg-[#E2E2E4] border border-[rgba(0,0,0,0.18)] text-xs focus:bg-[#D5D5D8] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[10px] text-[#4A4844] uppercase mb-1">Mfg & Packaging Month/Year</label>
-                <input
-                  type="text"
-                  value={mfdDate}
-                  onChange={(e) => setMfdDate(e.target.value)}
-                  placeholder="e.g. 09/2026"
-                  className="w-full p-2 bg-[#E2E2E4] border border-[rgba(0,0,0,0.18)] text-xs focus:bg-[#D5D5D8] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[10px] text-[#4A4844] uppercase mb-1">Country of Origin</label>
-                <input
-                  type="text"
-                  value={countryOfOrigin}
-                  onChange={(e) => setCountryOfOrigin(e.target.value)}
-                  className="w-full p-2 bg-[#E2E2E4] border border-[rgba(0,0,0,0.18)] text-xs uppercase focus:bg-[#D5D5D8] focus:outline-none"
-                />
-              </div>
+            <div className="max-h-[220px] overflow-y-auto border border-[rgba(0,0,0,0.18)] divide-y divide-[rgba(0,0,0,0.1)]">
+              {matches.length === 0 ? (
+                <div className="p-3 text-xs text-[#4A4844]">No products match "{productSearch}".</div>
+              ) : (
+                matches.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setProductId(p.id)}
+                    className={`w-full text-left px-3 py-2 flex items-center justify-between gap-3 text-xs transition-colors ${
+                      p.id === productId ? 'bg-[#111111] text-[#E2E2E4]' : 'hover:bg-[#E2E2E4] text-[#111111]'
+                    }`}
+                  >
+                    <span className="font-bold truncate">{p.name}</span>
+                    <span className={`shrink-0 text-[10px] ${p.id === productId ? 'text-neutral-300' : 'text-[#4A4844]'}`}>
+                      {p.category} · {p.totalStock} in stock
+                    </span>
+                  </button>
+                ))
+              )}
             </div>
           </div>
 
-          {/* 3. TAG FORMAT & DIMENSIONS */}
-          <div className="bg-[#D5D5D8] border border-[rgba(0,0,0,0.18)] p-4 sm:p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-mono uppercase tracking-widest text-[#4A4844] font-bold">
-                3. TAG FORMAT & PRINT FORM FACTOR
-              </span>
-            </div>
+          {product && (
+            <>
+              {/* 2. Sizes */}
+              <div className="bg-[#D5D5D8] border border-[rgba(0,0,0,0.18)] overflow-hidden font-mono">
+                <div className="p-4 bg-[#E2E2E4] border-b border-[rgba(0,0,0,0.18)] flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold uppercase tracking-wider text-[#111111]">2. SIZES & HOW MANY TAGS</div>
+                    <div className="text-[11px] text-[#4A4844] mt-0.5">
+                      Starts at the stock of each size. Change any number before printing.
+                    </div>
+                  </div>
+                  <div className="flex border border-[rgba(0,0,0,0.18)] bg-[#D5D5D8] text-[10px] font-bold">
+                    <button type="button" onClick={() => setAllTags('STOCK')} className="px-2.5 py-1 hover:bg-[#111111] hover:text-[#E2E2E4]">
+                      = STOCK
+                    </button>
+                    <button type="button" onClick={() => setAllTags('ONE')} className="px-2.5 py-1 border-l border-[rgba(0,0,0,0.18)] hover:bg-[#111111] hover:text-[#E2E2E4]">
+                      1 EACH
+                    </button>
+                    <button type="button" onClick={() => setAllTags('NONE')} className="px-2.5 py-1 border-l border-[rgba(0,0,0,0.18)] hover:bg-[#111111] hover:text-[#E2E2E4]">
+                      CLEAR
+                    </button>
+                  </div>
+                </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 font-mono text-xs">
-              <button
-                type="button"
-                onClick={() => setTagFormat('HANG_TAG')}
-                className={`p-3 text-left border transition-all ${
-                  tagFormat === 'HANG_TAG'
-                    ? 'bg-[#111111] text-[#E2E2E4] border-[#111111] font-bold'
-                    : 'bg-[#D5D5D8] text-[#111111] border-[rgba(0,0,0,0.18)] hover:border-[#111111]'
-                }`}
-              >
-                <div className="text-xs uppercase">🏷️ LUXURY HANG TAG</div>
-                <div className="text-[10px] opacity-75 mt-0.5">50 × 105mm Vertical Swing Tag with Punch Hole</div>
-              </button>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="border-b border-[rgba(0,0,0,0.18)] text-[10px] uppercase text-[#4A4844]">
+                        <th className="py-2.5 px-3">COLOUR</th>
+                        <th className="py-2.5 px-3">SIZE</th>
+                        <th className="py-2.5 px-3">SKU / BARCODE</th>
+                        <th className="py-2.5 px-3 text-right">MRP</th>
+                        <th className="py-2.5 px-3 text-right">PRICE</th>
+                        <th className="py-2.5 px-3 text-right">IN STOCK</th>
+                        <th className="py-2.5 px-3 text-center">TAGS</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[rgba(0,0,0,0.1)]">
+                      {rows.map((r, idx) => (
+                        <tr
+                          key={r.id}
+                          onClick={() => setPreviewIndex(idx)}
+                          className={`cursor-pointer transition-colors ${previewIndex === idx ? 'bg-[#E2E2E4]' : 'hover:bg-[#E2E2E4]'}`}
+                        >
+                          <td className="py-2 px-3">{colorText(r)}</td>
+                          <td className="py-2 px-3 font-bold text-[#111111]">{r.size || '—'}</td>
+                          <td className="py-2 px-3 font-bold tracking-wider">
+                            {r.sku || (
+                              <span className="text-[#4A4844] font-normal flex items-center gap-1">
+                                <RefreshCw size={11} className="animate-spin" /> making code...
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-right text-[#4A4844]">{formatINR(r.mrp)}</td>
+                          <td className="py-2 px-3 text-right font-bold text-[#111111]">{formatINR(r.price)}</td>
+                          <td className="py-2 px-3 text-right">{r.stock}</td>
+                          <td className="py-2 px-3 text-center" onClick={(e) => e.stopPropagation()}>
+                            <input
+                              type="number"
+                              min="0"
+                              max="999"
+                              value={r.tags}
+                              onChange={(e) => setTags(r.id, Number(e.target.value))}
+                              aria-label={`Tags for ${colorText(r)} ${r.size}`}
+                              className="w-14 p-1 border border-[#111111] bg-[#E2E2E4] text-center font-bold text-xs focus:outline-none"
+                            />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
 
-              <button
-                type="button"
-                onClick={() => setTagFormat('STICKER')}
-                className={`p-3 text-left border transition-all ${
-                  tagFormat === 'STICKER'
-                    ? 'bg-[#111111] text-[#E2E2E4] border-[#111111] font-bold'
-                    : 'bg-[#D5D5D8] text-[#111111] border-[rgba(0,0,0,0.18)] hover:border-[#111111]'
-                }`}
-              >
-                <div className="text-xs uppercase">🏷️ BARCODE STICKER</div>
-                <div className="text-[10px] opacity-75 mt-0.5">50 × 30mm Polybag & Retail Price Label</div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setTagFormat('SHOEBOX')}
-                className={`p-3 text-left border transition-all ${
-                  tagFormat === 'SHOEBOX'
-                    ? 'bg-[#111111] text-[#E2E2E4] border-[#111111] font-bold'
-                    : 'bg-[#D5D5D8] text-[#111111] border-[rgba(0,0,0,0.18)] hover:border-[#111111]'
-                }`}
-              >
-                <div className="text-xs uppercase">👟 FOOTWEAR BOX LABEL</div>
-                <div className="text-[10px] opacity-75 mt-0.5">95 × 60mm Shoebox Multi-Region Size Grid</div>
-              </button>
-            </div>
-          </div>
-
-          {/* 4. MULTI-SIZE VARIANT BATCH MATRIX */}
-          <div className="bg-[#D5D5D8] border border-[rgba(0,0,0,0.18)] overflow-hidden">
-            <div className="p-4 bg-[#E2E2E4] border-b border-[rgba(0,0,0,0.18)] flex items-center justify-between">
-              <div>
-                <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-[#111111]">
-                  4. SIZES, BARCODES & QUANTITY MATRIX
-                </h3>
-                <p className="text-[11px] font-mono text-[#4A4844] mt-0.5">
-                  Specify MRP, Offer Price and sticker quantity per size
-                </p>
+                <div className="p-3 border-t border-[rgba(0,0,0,0.18)] flex items-center justify-between text-xs">
+                  <span className="text-[#4A4844]">
+                    {rows.length} size{rows.length === 1 ? '' : 's'}
+                    {makingCodes && ' · making barcodes...'}
+                  </span>
+                  <span className="font-bold text-[#111111]">{totalTags} tags to print</span>
+                </div>
               </div>
 
-              <button
-                type="button"
-                onClick={handleAddVariantRow}
-                className="px-2.5 py-1 bg-[#111111] text-[#E2E2E4] text-xs font-mono font-bold hover:bg-neutral-800 transition-colors flex items-center gap-1"
-              >
-                <Plus size={12} /> ADD SIZE
-              </button>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left font-mono text-xs border-collapse">
-                <thead>
-                  <tr className="border-b border-[rgba(0,0,0,0.18)] bg-[#D5D5D8] text-[10px] uppercase text-[#4A4844]">
-                    <th className="py-2.5 px-3">SIZE</th>
-                    <th className="py-2.5 px-3">COLORWAY</th>
-                    <th className="py-2.5 px-3">SKU / BARCODE</th>
-                    <th className="py-2.5 px-3 text-right">MRP (₹)</th>
-                    <th className="py-2.5 px-3 text-right">SALE (₹)</th>
-                    <th className="py-2.5 px-3 text-center">PRINT QTY</th>
-                    <th className="py-2.5 px-3 text-center">PREVIEW</th>
-                    <th className="py-2.5 px-3 text-right">ACTION</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[rgba(0,0,0,0.1)]">
-                  {variantList.map((v, idx) => (
-                    <tr
-                      key={v.id}
-                      className={`hover:bg-[#E2E2E4] transition-colors ${
-                        previewVariantIndex === idx ? 'bg-amber-50/50' : ''
+              {/* 3. Tag type */}
+              <div className="bg-[#D5D5D8] border border-[rgba(0,0,0,0.18)] p-4 sm:p-5 space-y-3 font-mono">
+                <div className="text-[10px] uppercase tracking-widest text-[#4A4844] font-bold">3. TAG TYPE</div>
+                <div className="grid grid-cols-3 gap-2 text-xs">
+                  {FORMATS.map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setTagFormat(f.id)}
+                      className={`p-3 text-left border transition-colors ${
+                        tagFormat === f.id
+                          ? 'bg-[#111111] text-[#E2E2E4] border-[#111111] font-bold'
+                          : 'bg-[#D5D5D8] text-[#111111] border-[rgba(0,0,0,0.18)] hover:border-[#111111]'
                       }`}
                     >
-                      <td className="py-2.5 px-3">
-                        <input
-                          type="text"
-                          value={v.size}
-                          onChange={(e) => handleUpdateVariantField(v.id, 'size', e.target.value)}
-                          className="w-16 p-1 border border-[rgba(0,0,0,0.18)] font-bold text-center text-xs focus:outline-none"
-                        />
-                      </td>
-
-                      <td className="py-2.5 px-3">
-                        <input
-                          type="text"
-                          value={v.color}
-                          onChange={(e) => handleUpdateVariantField(v.id, 'color', e.target.value)}
-                          className="w-24 p-1 border border-[rgba(0,0,0,0.18)] text-xs focus:outline-none"
-                        />
-                      </td>
-
-                      <td className="py-2.5 px-3">
-                        <input
-                          type="text"
-                          value={v.sku}
-                          onChange={(e) => handleUpdateVariantField(v.id, 'sku', e.target.value)}
-                          className="w-32 p-1 border border-[rgba(0,0,0,0.18)] text-xs uppercase font-mono focus:outline-none"
-                        />
-                      </td>
-
-                      <td className="py-2.5 px-3 text-right">
-                        <input
-                          type="number"
-                          value={v.mrp}
-                          onChange={(e) =>
-                            handleUpdateVariantField(v.id, 'mrp', Number(e.target.value) || 0)
-                          }
-                          className="w-20 p-1 border border-[rgba(0,0,0,0.18)] text-right text-xs focus:outline-none"
-                        />
-                      </td>
-
-                      <td className="py-2.5 px-3 text-right">
-                        <input
-                          type="number"
-                          value={v.price}
-                          onChange={(e) =>
-                            handleUpdateVariantField(v.id, 'price', Number(e.target.value) || 0)
-                          }
-                          className="w-20 p-1 border border-[rgba(0,0,0,0.18)] text-right text-xs font-bold focus:outline-none"
-                        />
-                      </td>
-
-                      <td className="py-2.5 px-3 text-center">
-                        <input
-                          type="number"
-                          min="1"
-                          max="99"
-                          value={v.printQty}
-                          onChange={(e) =>
-                            handleUpdateVariantField(
-                              v.id,
-                              'printQty',
-                              Math.max(1, Number(e.target.value) || 1)
-                            )
-                          }
-                          className="w-12 p-1 border border-[#111111] text-center font-bold text-xs focus:outline-none"
-                        />
-                      </td>
-
-                      <td className="py-2.5 px-3 text-center">
-                        <button
-                          type="button"
-                          onClick={() => setPreviewVariantIndex(idx)}
-                          className={`px-2 py-0.5 text-[10px] font-bold uppercase transition-colors ${
-                            previewVariantIndex === idx
-                              ? 'bg-[#111111] text-[#E2E2E4]'
-                              : 'bg-[#D5D5D8] text-[#4A4844] border border-[rgba(0,0,0,0.18)] hover:text-[#111111]'
-                          }`}
-                        >
-                          {previewVariantIndex === idx ? 'VIEWING' : 'PREVIEW'}
-                        </button>
-                      </td>
-
-                      <td className="py-2.5 px-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveVariantRow(v.id)}
-                          disabled={variantList.length <= 1}
-                          className="text-[#4A4844] hover:text-red-600 disabled:opacity-30 p-1"
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </td>
-                    </tr>
+                      <div className="uppercase">{f.title}</div>
+                      <div className="text-[10px] opacity-75 mt-0.5">{f.size}</div>
+                    </button>
                   ))}
-                </tbody>
-              </table>
-            </div>
+                </div>
+              </div>
 
-            <div className="p-3 bg-[#D5D5D8] border-t border-[rgba(0,0,0,0.18)] flex items-center justify-between font-mono text-xs">
-              <span className="text-[#4A4844]">
-                Total Sizing Rows: <strong className="text-[#111111]">{variantList.length}</strong>
-              </span>
-              <span className="font-bold text-[#111111]">
-                Total Tags Scheduled for Print: {totalTagsInBatch} Units
-              </span>
-            </div>
-          </div>
+              {/* 4. Words on the tag */}
+              <div className="bg-[#D5D5D8] border border-[rgba(0,0,0,0.18)] p-4 sm:p-5 space-y-3 font-mono">
+                <div className="text-[10px] uppercase tracking-widest text-[#4A4844] font-bold">4. WORDS ON THE TAG</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className={labelCls}>Brand</label>
+                    <input value={brandName} onChange={(e) => setBrandName(e.target.value)} className={`${fieldCls} font-bold uppercase`} />
+                  </div>
+                  <div>
+                    <label className={labelCls}>Product name</label>
+                    <input value={productName} onChange={(e) => setProductName(e.target.value)} className={`${fieldCls} font-bold uppercase`} />
+                  </div>
+                  <div>
+                    <label className={labelCls}>Category</label>
+                    <input value={categoryName} onChange={(e) => setCategoryName(e.target.value)} className={fieldCls} />
+                  </div>
+                  <div>
+                    <label className={labelCls}>Material</label>
+                    <input value={material} onChange={(e) => setMaterial(e.target.value)} placeholder="e.g. 100% cotton" className={fieldCls} />
+                  </div>
+                  <div>
+                    <label className={labelCls}>Made in</label>
+                    <input value={madeIn} onChange={(e) => setMadeIn(e.target.value)} className={`${fieldCls} uppercase`} />
+                  </div>
+                  <div>
+                    <label className={labelCls}>Month made (MM/YYYY)</label>
+                    <input value={monthMade} onChange={(e) => setMonthMade(e.target.value)} className={fieldCls} />
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
         </div>
 
-        {/* =========================================================================
-            RIGHT COLUMN (COL 5): INTERACTIVE LIVE PRINT PREVIEW
-        ========================================================================= */}
-        <div className="lg:col-span-5 space-y-4 lg:sticky lg:top-20 no-print">
+        {/* RIGHT: live preview */}
+        <div className="lg:col-span-5 space-y-4 lg:sticky lg:top-20">
           <div className="bg-[#D5D5D8] border border-[rgba(0,0,0,0.18)] p-4 space-y-3">
-            <div className="flex items-center justify-between border-b border-[rgba(0,0,0,0.1)] pb-2">
-              <div className="flex items-center gap-2 font-mono text-xs font-bold text-[#111111] uppercase tracking-wider">
+            <div className="flex items-center justify-between border-b border-[rgba(0,0,0,0.1)] pb-2 font-mono">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#111111] uppercase tracking-wider">
                 <Tag size={14} />
-                <span>LIVE TAG PREVIEW ({activePreviewVariant.size})</span>
+                <span>PREVIEW{preview ? ` · ${colorText(preview)} / ${preview.size}` : ''}</span>
               </div>
-              <span className="text-[10px] font-mono px-2 py-0.5 bg-[#111111] text-[#E2E2E4] font-bold uppercase">
-                {tagFormat.replace('_', ' ')}
+              <span className="text-[10px] px-2 py-0.5 bg-[#111111] text-[#E2E2E4] font-bold uppercase">
+                {FORMATS.find((f) => f.id === tagFormat)?.title}
               </span>
             </div>
 
-            {/* LIVE RENDER OF SELECTED TAG FORMAT */}
-            <div className="bg-neutral-100 p-6 flex items-center justify-center border border-[rgba(0,0,0,0.1)] overflow-hidden min-h-[420px]">
-              {tagFormat === 'HANG_TAG' && (
-                /* -------------------------------------------------------------
-                   PREVIEW 1: LUXURY APPAREL HANG TAG (50x105mm)
-                ------------------------------------------------------------- */
-                <div className="w-[230px] bg-[#FFFFFF] border-2 border-[#111111] p-4 text-center font-mono text-xs shadow-xl relative select-none">
-                  {/* Punch Hole Cutout Guide */}
-                  <div className="w-3.5 h-3.5 rounded-full border-2 border-[#111111] mx-auto mb-2 bg-[#FFFFFF]" />
-
-                  {/* Brand Header */}
-                  <div className="border-b-2 border-[#111111] pb-2">
-                    <div className="font-display font-black text-lg tracking-tight text-[#111111]">
-                      {brandName}
-                    </div>
-                    <div className="text-[8px] uppercase tracking-widest text-[#4A4844] font-bold">
-                      CAPSULE: {collectionName}
-                    </div>
-                  </div>
-
-                  {/* Style & Details */}
-                  <div className="py-2.5 space-y-1">
-                    <div className="font-display font-bold text-xs uppercase text-[#111111] leading-tight">
-                      {productName}
-                    </div>
-                    <div className="text-[9px] text-[#4A4844] uppercase">
-                      COLOR: <span className="font-bold text-[#111111]">{activePreviewVariant.color}</span>
-                    </div>
-
-                    {/* Dominant Size Badge */}
-                    <div className="my-2 py-1 bg-[#111111] text-[#FFFFFF] font-display font-black text-base uppercase tracking-wider">
-                      SIZE: {activePreviewVariant.size}
-                    </div>
-
-                    <div className="text-[8px] text-[#4A4844] leading-tight px-1">
-                      {fabricSpecs}
-                    </div>
-                  </div>
-
-                  {/* Barcode SVG */}
-                  <div className="border-t border-[rgba(0,0,0,0.1)] pt-2">
-                    <BarcodeSvg value={activePreviewVariant.sku} width={170} height={26} />
-                  </div>
-
-                  {/* Pricing Matrix */}
-                  <div className="border-t-2 border-[#111111] pt-2 mt-2 space-y-0.5">
-                    {activePreviewVariant.mrp > activePreviewVariant.price && (
-                      <div className="text-[9px] text-[#4A4844] line-through">
-                        MRP {formatINR(activePreviewVariant.mrp)}
-                      </div>
-                    )}
-                    <div className="font-display font-black text-lg text-[#111111]">
-                      {formatINR(activePreviewVariant.price)}
-                    </div>
-                    <div className="text-[7px] text-[#4A4844] uppercase tracking-wider">
-                      INCL. OF ALL TAXES · NET QTY: 1 N
-                    </div>
-                  </div>
-
-                  {/* Legal Metrology Footer */}
-                  <div className="border-t border-[rgba(0,0,0,0.1)] pt-2 mt-2 text-[7px] text-[#4A4844] uppercase leading-tight">
-                    <div>MFD: {mfdDate} · {countryOfOrigin}</div>
-                    <div>STUDIO DENY APPAREL CO., VISAKHAPATNAM</div>
-                  </div>
-                </div>
-              )}
-
-              {tagFormat === 'STICKER' && (
-                /* -------------------------------------------------------------
-                   PREVIEW 2: RETAIL ADHESIVE STICKER (50x30mm)
-                ------------------------------------------------------------- */
-                <div className="w-[240px] bg-[#FFFFFF] border border-[#111111] p-2.5 font-mono text-xs shadow-md select-none">
-                  <div className="flex justify-between items-start border-b border-[#111111] pb-1">
-                    <div>
-                      <div className="font-display font-black text-xs text-[#111111] tracking-tight">
-                        {brandName}
-                      </div>
-                      <div className="text-[8px] font-bold text-[#111111] uppercase truncate max-w-[140px]">
-                        {productName}
-                      </div>
-                    </div>
-                    <div className="bg-[#111111] text-[#FFFFFF] text-[10px] font-black px-1.5 py-0.5">
-                      {activePreviewVariant.size}
-                    </div>
-                  </div>
-
-                  <div className="py-1">
-                    <BarcodeSvg value={activePreviewVariant.sku} width={180} height={24} />
-                  </div>
-
-                  <div className="flex justify-between items-baseline border-t border-[#111111] pt-1 text-[9px]">
-                    <span className="text-[#4A4844]">{activePreviewVariant.color}</span>
-                    <div className="text-right">
-                      {activePreviewVariant.mrp > activePreviewVariant.price && (
-                        <span className="text-[8px] text-[#4A4844] line-through mr-1">
-                          {formatINR(activePreviewVariant.mrp)}
-                        </span>
-                      )}
-                      <span className="font-black text-xs text-[#111111]">
-                        {formatINR(activePreviewVariant.price)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {tagFormat === 'SHOEBOX' && (
-                /* -------------------------------------------------------------
-                   PREVIEW 3: FOOTWEAR SHOEBOX SPECIFICATION LABEL (95x60mm)
-                ------------------------------------------------------------- */
-                <div className="w-[280px] bg-[#FFFFFF] border-2 border-[#111111] p-3 font-mono text-xs shadow-lg select-none">
-                  <div className="flex items-center justify-between border-b-2 border-[#111111] pb-1.5">
-                    <div>
-                      <div className="font-display font-black text-sm text-[#111111]">
-                        {brandName} FOOTWEAR
-                      </div>
-                      <div className="text-[9px] font-bold text-[#4A4844] uppercase truncate max-w-[180px]">
-                        {productName}
-                      </div>
-                    </div>
-                    <div className="text-lg">👟</div>
-                  </div>
-
-                  {/* Multi-Region Size Matrix */}
-                  <div className="grid grid-cols-4 gap-1 border-b border-[#111111] py-1.5 text-center">
-                    <div className="bg-[#111111] text-[#FFFFFF] p-1">
-                      <div className="text-[7px] text-neutral-300">SIZE</div>
-                      <div className="font-black text-xs">{activePreviewVariant.size}</div>
-                    </div>
-                    <div className="bg-[#FFFFFF] p-1 border border-[rgba(0,0,0,0.18)]">
-                      <div className="text-[7px] text-[#4A4844]">COLOR</div>
-                      <div className="font-bold text-[9px] truncate">{activePreviewVariant.color}</div>
-                    </div>
-                    <div className="bg-[#FFFFFF] p-1 border border-[rgba(0,0,0,0.18)]">
-                      <div className="text-[7px] text-[#4A4844]">ORIGIN</div>
-                      <div className="font-bold text-[9px]">IND</div>
-                    </div>
-                    <div className="bg-[#FFFFFF] p-1 border border-[rgba(0,0,0,0.18)]">
-                      <div className="text-[7px] text-[#4A4844]">YEAR</div>
-                      <div className="font-bold text-[9px]">2026</div>
-                    </div>
-                  </div>
-
-                  <div className="text-[8px] text-[#4A4844] py-1 truncate">
-                    UPPER: {fabricSpecs} · SOLE: {garmentFit}
-                  </div>
-
-                  {/* Barcode & Price */}
-                  <div className="flex items-center justify-between pt-1 border-t border-[#111111]">
-                    <div className="w-[140px]">
-                      <BarcodeSvg value={activePreviewVariant.sku} width={130} height={20} />
-                    </div>
-                    <div className="text-right">
-                      <div className="text-[7px] text-[#4A4844] line-through">
-                        MRP {formatINR(activePreviewVariant.mrp)}
-                      </div>
-                      <div className="font-black text-sm text-[#111111]">
-                        {formatINR(activePreviewVariant.price)}
-                      </div>
-                    </div>
-                  </div>
-                </div>
+            <div className="bg-neutral-100 p-6 flex items-center justify-center border border-[rgba(0,0,0,0.1)] min-h-[380px]">
+              {!preview ? (
+                <div className="text-xs font-mono text-[#4A4844] text-center">Pick a product to see its tags.</div>
+              ) : (
+                <TagFace
+                  format={tagFormat}
+                  row={preview}
+                  brand={brandName}
+                  name={productName}
+                  category={categoryName}
+                  material={material}
+                  madeIn={madeIn}
+                  monthMade={monthMade}
+                />
               )}
             </div>
 
-            {/* Quick Action Button */}
-            <div className="pt-2">
-              <Button
-                variant="primary"
-                size="md"
-                onClick={handleTriggerPrint}
-                className="w-full font-bold uppercase tracking-wider"
-              >
+            {product && (
+              <Button variant="primary" size="md" onClick={handlePrint} className="w-full font-bold uppercase tracking-wider">
                 <Printer size={15} className="mr-2" />
-                PRINT ALL {totalTagsInBatch} TAGS NOW
+                PRINT {sheet.length} TAG{sheet.length === 1 ? '' : 'S'}
               </Button>
+            )}
+            <div className="text-[10px] font-mono text-[#4A4844]">
+              Click a size in the list to preview it. Tags print on any printer through the browser print window.
             </div>
           </div>
         </div>
       </div>
 
-      {/* =========================================================================
-          PRINT-ONLY RENDER CONTAINER
-          This section is hidden on screen and only displays when triggering window.print()
-      ========================================================================= */}
-      <div className="hidden print:block font-mono">
-        <style dangerouslySetInnerHTML={{
-          __html: `
+      {/* Print sheet: only shows when printing */}
+      <div className="hidden print:block">
+        <style
+          dangerouslySetInnerHTML={{
+            __html: `
             @media print {
-              body {
-                background: #ffffff !important;
-                color: #000000 !important;
-                margin: 0 !important;
-                padding: 0 !important;
-              }
-              .no-print {
-                display: none !important;
-              }
-              .print-grid {
-                display: flex !important;
-                flex-wrap: wrap !important;
-                gap: 6mm !important;
-                padding: 4mm !important;
-                page-break-inside: avoid;
-              }
-              .print-tag-card {
-                page-break-inside: avoid !important;
-                break-inside: avoid !important;
-              }
+              body { background: #ffffff !important; color: #000000 !important; margin: 0 !important; padding: 0 !important; }
+              .no-print { display: none !important; }
+              .print-grid { display: flex !important; flex-wrap: wrap !important; gap: 4mm !important; padding: 4mm !important; }
+              .print-tag-card { page-break-inside: avoid !important; break-inside: avoid !important; }
             }
           `,
-        }} />
-
+          }}
+        />
         <div className="print-grid">
-          {expandedBatchTags.map((tagItem, idx) => (
-            <div key={`${tagItem.id}-${idx}`} className="print-tag-card">
-              {tagFormat === 'HANG_TAG' && (
-                <div
-                  style={{
-                    width: '52mm',
-                    height: '105mm',
-                    border: '1.5px solid #111111',
-                    padding: '3mm',
-                    boxSizing: 'border-box',
-                    textAlign: 'center',
-                    background: '#FFFFFF',
-                    color: '#111111',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    justifyContent: 'space-between',
-                  }}
-                >
-                  <div>
-                    {/* Punch Hole */}
-                    <div
-                      style={{
-                        width: '3.5mm',
-                        height: '3.5mm',
-                        borderRadius: '50%',
-                        border: '1.5px solid #111111',
-                        margin: '0 auto 2mm',
-                      }}
-                    />
-
-                    {/* Brand */}
-                    <div style={{ fontSize: '13px', fontWeight: 900, letterSpacing: '-0.5px' }}>
-                      {brandName}
-                    </div>
-                    <div style={{ fontSize: '7px', fontWeight: 700, textTransform: 'uppercase', color: '#111111' }}>
-                      COLLECTION: {collectionName}
-                    </div>
-
-                    <div style={{ borderBottom: '1px solid #111111', margin: '2mm 0' }} />
-
-                    {/* Style */}
-                    <div style={{ fontSize: '10px', fontWeight: 800, textTransform: 'uppercase', lineHeight: '1.2' }}>
-                      {productName}
-                    </div>
-                    <div style={{ fontSize: '8px', color: '#111111', marginTop: '1mm' }}>
-                      COLOR: <strong>{tagItem.color}</strong>
-                    </div>
-
-                    {/* Size Box */}
-                    <div
-                      style={{
-                        background: '#111111',
-                        color: '#FFFFFF',
-                        fontWeight: 900,
-                        fontSize: '13px',
-                        padding: '1.5mm 0',
-                        margin: '2mm 0',
-                        textTransform: 'uppercase',
-                        letterSpacing: '1px',
-                      }}
-                    >
-                      SIZE: {tagItem.size}
-                    </div>
-
-                    <div style={{ fontSize: '7.5px', color: '#111111', lineHeight: '1.2' }}>
-                      {fabricSpecs}
-                    </div>
-                  </div>
-
-                  <div>
-                    {/* Barcode */}
-                    <BarcodeSvg value={tagItem.sku} width={150} height={24} />
-
-                    {/* Price */}
-                    <div style={{ borderTop: '1px solid #111111', paddingTop: '1.5mm', marginTop: '1.5mm' }}>
-                      {tagItem.mrp > tagItem.price && (
-                        <div style={{ fontSize: '8px', color: '#4A4844', textDecoration: 'line-through' }}>
-                          MRP {formatINR(tagItem.mrp)}
-                        </div>
-                      )}
-                      <div style={{ fontSize: '14px', fontWeight: 900 }}>
-                        {formatINR(tagItem.price)}
-                      </div>
-                      <div style={{ fontSize: '6.5px', textTransform: 'uppercase', color: '#111111' }}>
-                        INCL. ALL TAXES · QTY: 1 N
-                      </div>
-                    </div>
-
-                    {/* Footer */}
-                    <div style={{ fontSize: '6px', color: '#4A4844', marginTop: '1.5mm', textTransform: 'uppercase' }}>
-                      MFD: {mfdDate} · {countryOfOrigin}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {tagFormat === 'STICKER' && (
-                <div
-                  style={{
-                    width: '50mm',
-                    height: '30mm',
-                    border: '1px solid #111111',
-                    padding: '2mm',
-                    boxSizing: 'border-box',
-                    background: '#FFFFFF',
-                    color: '#111111',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    justifyContent: 'space-between',
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <div>
-                      <div style={{ fontSize: '9px', fontWeight: 900 }}>{brandName}</div>
-                      <div style={{ fontSize: '7px', fontWeight: 700, textTransform: 'uppercase', maxWidth: '30mm', overflow: 'hidden', whiteSpace: 'nowrap' }}>
-                        {productName}
-                      </div>
-                    </div>
-                    <div style={{ background: '#111111', color: '#FFFFFF', fontSize: '9px', fontWeight: 900, padding: '0.5mm 1.5mm' }}>
-                      {tagItem.size}
-                    </div>
-                  </div>
-
-                  <BarcodeSvg value={tagItem.sku} width={140} height={18} />
-
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', borderTop: '0.8px solid #111111', paddingTop: '0.8mm' }}>
-                    <span style={{ fontSize: '7px', color: '#111111' }}>{tagItem.color}</span>
-                    <span style={{ fontSize: '10px', fontWeight: 900 }}>{formatINR(tagItem.price)}</span>
-                  </div>
-                </div>
-              )}
-
-              {tagFormat === 'SHOEBOX' && (
-                <div
-                  style={{
-                    width: '90mm',
-                    height: '55mm',
-                    border: '1.5px solid #111111',
-                    padding: '3mm',
-                    boxSizing: 'border-box',
-                    background: '#FFFFFF',
-                    color: '#111111',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    justifyContent: 'space-between',
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #111111', paddingBottom: '1mm' }}>
-                    <div>
-                      <div style={{ fontSize: '11px', fontWeight: 900 }}>{brandName} FOOTWEAR</div>
-                      <div style={{ fontSize: '8px', fontWeight: 700, textTransform: 'uppercase' }}>{productName}</div>
-                    </div>
-                    <div style={{ fontSize: '12px' }}>👟</div>
-                  </div>
-
-                  <div style={{ display: 'flex', gap: '2mm', margin: '1mm 0' }}>
-                    <div style={{ background: '#111111', color: '#FFFFFF', padding: '1mm 2mm', textAlign: 'center' }}>
-                      <div style={{ fontSize: '6px' }}>SIZE</div>
-                      <div style={{ fontSize: '11px', fontWeight: 900 }}>{tagItem.size}</div>
-                    </div>
-                    <div style={{ border: '1px solid #111111', padding: '1mm 2mm', flex: 1 }}>
-                      <div style={{ fontSize: '6px', color: '#111111' }}>COLORWAY</div>
-                      <div style={{ fontSize: '8px', fontWeight: 700 }}>{tagItem.color}</div>
-                    </div>
-                    <div style={{ border: '1px solid #111111', padding: '1mm 2mm' }}>
-                      <div style={{ fontSize: '6px', color: '#111111' }}>ORIGIN</div>
-                      <div style={{ fontSize: '8px', fontWeight: 700 }}>IND</div>
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid #111111', paddingTop: '1mm' }}>
-                    <BarcodeSvg value={tagItem.sku} width={130} height={18} />
-                    <div style={{ textAlign: 'right' }}>
-                      {tagItem.mrp > tagItem.price && (
-                        <div style={{ fontSize: '7px', color: '#4A4844', textDecoration: 'line-through' }}>
-                          MRP {formatINR(tagItem.mrp)}
-                        </div>
-                      )}
-                      <div style={{ fontSize: '12px', fontWeight: 900 }}>{formatINR(tagItem.price)}</div>
-                    </div>
-                  </div>
-                </div>
-              )}
+          {sheet.map((r, idx) => (
+            <div key={`${r.id}-${idx}`} className="print-tag-card">
+              <TagFace
+                format={tagFormat}
+                row={r}
+                brand={brandName}
+                name={productName}
+                category={categoryName}
+                material={material}
+                madeIn={madeIn}
+                monthMade={monthMade}
+                print
+              />
             </div>
           ))}
         </div>
+      </div>
+    </div>
+  );
+};
+
+// One tag. The same drawing is used on screen and on paper (mm sizes when
+// printing).
+const TagFace: React.FC<{
+  format: TagFormat;
+  row: TagRow;
+  brand: string;
+  name: string;
+  category: string;
+  material: string;
+  madeIn: string;
+  monthMade: string;
+  print?: boolean;
+}> = ({ format, row, brand, name, category, material, madeIn, monthMade, print }) => {
+  const showMrp = row.mrp > row.price;
+  const base: React.CSSProperties = {
+    background: '#FFFFFF',
+    color: '#111111',
+    border: '1.5px solid #111111',
+    boxSizing: 'border-box',
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+    display: 'flex',
+    flexDirection: 'column',
+    justifyContent: 'space-between',
+  };
+  const madeLine = [monthMade && `MFD: ${monthMade}`, madeIn].filter(Boolean).join(' · ');
+
+  if (format === 'STICKER') {
+    return (
+      <div style={{ ...base, width: print ? '50mm' : 240, height: print ? '30mm' : 144, padding: print ? '2mm' : 10 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 4 }}>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 9, fontWeight: 900 }}>{brand}</div>
+            <div style={{ fontSize: 7, fontWeight: 700, textTransform: 'uppercase', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {name}
+            </div>
+          </div>
+          <div style={{ background: '#111111', color: '#FFFFFF', fontSize: 9, fontWeight: 900, padding: '1px 5px' }}>{row.size}</div>
+        </div>
+        <BarcodeSvg value={row.sku} width={print ? 150 : 200} height={18} />
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', borderTop: '0.8px solid #111111', paddingTop: 2 }}>
+          <span style={{ fontSize: 7 }}>{row.color}</span>
+          <span>
+            {showMrp && <span style={{ fontSize: 7, color: '#4A4844', textDecoration: 'line-through', marginRight: 4 }}>{formatINR(row.mrp)}</span>}
+            <span style={{ fontSize: 11, fontWeight: 900 }}>{formatINR(row.price)}</span>
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  if (format === 'SHOEBOX') {
+    return (
+      <div style={{ ...base, width: print ? '90mm' : 300, height: print ? '55mm' : 184, padding: print ? '3mm' : 12 }}>
+        <div style={{ borderBottom: '1px solid #111111', paddingBottom: 3 }}>
+          <div style={{ fontSize: 12, fontWeight: 900 }}>{brand}</div>
+          <div style={{ fontSize: 8, fontWeight: 700, textTransform: 'uppercase' }}>{name}</div>
+        </div>
+        <div style={{ display: 'flex', gap: 6, margin: '4px 0' }}>
+          <div style={{ background: '#111111', color: '#FFFFFF', padding: '2px 8px', textAlign: 'center' }}>
+            <div style={{ fontSize: 6 }}>SIZE</div>
+            <div style={{ fontSize: 12, fontWeight: 900 }}>{row.size}</div>
+          </div>
+          <div style={{ border: '1px solid #111111', padding: '2px 8px', flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 6 }}>COLOUR</div>
+            <div style={{ fontSize: 8, fontWeight: 700 }}>{row.color || '—'}</div>
+          </div>
+          {category && (
+            <div style={{ border: '1px solid #111111', padding: '2px 8px', minWidth: 0 }}>
+              <div style={{ fontSize: 6 }}>CATEGORY</div>
+              <div style={{ fontSize: 8, fontWeight: 700 }}>{category}</div>
+            </div>
+          )}
+        </div>
+        {material && <div style={{ fontSize: 7, color: '#4A4844' }}>{material}</div>}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid #111111', paddingTop: 3 }}>
+          <BarcodeSvg value={row.sku} width={print ? 140 : 160} height={18} />
+          <div style={{ textAlign: 'right' }}>
+            {showMrp && <div style={{ fontSize: 7, color: '#4A4844', textDecoration: 'line-through' }}>MRP {formatINR(row.mrp)}</div>}
+            <div style={{ fontSize: 13, fontWeight: 900 }}>{formatINR(row.price)}</div>
+            <div style={{ fontSize: 6 }}>INCL. OF ALL TAXES</div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // HANG TAG
+  return (
+    <div style={{ ...base, width: print ? '52mm' : 230, height: print ? '105mm' : 440, padding: print ? '3mm' : 14, textAlign: 'center' }}>
+      <div>
+        <div style={{ width: 12, height: 12, borderRadius: '50%', border: '1.5px solid #111111', margin: '0 auto 6px' }} />
+        <div style={{ fontSize: 14, fontWeight: 900, letterSpacing: '-0.3px' }}>{brand}</div>
+        {category && <div style={{ fontSize: 7, fontWeight: 700, textTransform: 'uppercase' }}>{category}</div>}
+        <div style={{ borderBottom: '1px solid #111111', margin: '6px 0' }} />
+        <div style={{ fontSize: 10, fontWeight: 800, textTransform: 'uppercase', lineHeight: 1.2 }}>{name}</div>
+        {row.color && (
+          <div style={{ fontSize: 8, marginTop: 3 }}>
+            COLOUR: <strong>{row.color}</strong>
+          </div>
+        )}
+        <div style={{ background: '#111111', color: '#FFFFFF', fontWeight: 900, fontSize: 13, padding: '4px 0', margin: '6px 0', letterSpacing: 1 }}>
+          SIZE: {row.size}
+        </div>
+        {material && <div style={{ fontSize: 7.5, lineHeight: 1.2 }}>{material}</div>}
+      </div>
+      <div>
+        <BarcodeSvg value={row.sku} width={print ? 150 : 180} height={24} />
+        <div style={{ borderTop: '1px solid #111111', paddingTop: 4, marginTop: 4 }}>
+          {showMrp && <div style={{ fontSize: 8, color: '#4A4844', textDecoration: 'line-through' }}>MRP {formatINR(row.mrp)}</div>}
+          <div style={{ fontSize: 15, fontWeight: 900 }}>{formatINR(row.price)}</div>
+          <div style={{ fontSize: 6.5, textTransform: 'uppercase' }}>INCL. OF ALL TAXES · NET QTY: 1 N</div>
+        </div>
+        {madeLine && <div style={{ fontSize: 6.5, color: '#4A4844', marginTop: 4, textTransform: 'uppercase' }}>{madeLine}</div>}
       </div>
     </div>
   );
