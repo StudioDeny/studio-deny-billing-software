@@ -61,6 +61,8 @@ export interface BillQrInput {
   taxAmount: number;
   taxRate?: number;
   grandTotal: number;
+  taxInclusive?: boolean;
+  cardCharge?: number;
   paymentSplits?: Array<{ method: string; amount: number }>;
   storeName?: string;
   gstin?: string;
@@ -80,7 +82,8 @@ function clip(s: string, max: number): string {
 
 export function billQrText(b: BillQrInput, maxItems = b.items.length): string {
   const taxRate = b.taxRate ?? 0;
-  const taxable = b.subtotal - b.discount;
+  // GST inside the total on bills from 2026-12-04; on top before that.
+  const taxable = b.taxInclusive ? b.grandTotal - (b.cardCharge || 0) - b.taxAmount : b.subtotal - b.discount;
   const cgst = Math.round((b.taxAmount / 2) * 100) / 100;
   const sgst = Math.round((b.taxAmount - cgst) * 100) / 100;
 

@@ -41,7 +41,14 @@ export interface PrintableReceiptData {
   discountReason?: string;
   discountPercent?: number;
   taxAmount: number;
+  // What the customer paid (card extra included).
   grandTotal: number;
+  // true = GST is inside the amount (bills from 2026-12-04 on): the bill
+  // prints the taxable value. Old bills print exactly as before.
+  taxInclusive?: boolean;
+  // Card extra (Settings -> Card) on the card part, inside grandTotal.
+  cardCharge?: number;
+  cardChargePct?: number;
   paymentMethod: string;
   paymentSplits?: Array<{
     method: string;
@@ -72,6 +79,16 @@ export interface PrintableReceiptData {
     paperWidth?: '80MM' | '58MM';
   };
 }
+
+// The amounts under the items: the bill total before any card extra, and
+// the taxable value when GST is inside it.
+function billSums(data: PrintableReceiptData) {
+  const cardExtra = Math.max(0, data.cardCharge || 0);
+  const billTotal = data.grandTotal - cardExtra;
+  return { cardExtra, billTotal, taxable: billTotal - data.taxAmount };
+}
+
+const pctText = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/0+$/, ''));
 
 // Shop text is typed in Settings, so it is escaped before going into HTML.
 function esc(v: unknown): string {
@@ -235,6 +252,7 @@ export function printThermalReceipt(data: PrintableReceiptData): Promise<boolean
 
 export function thermalReceiptHtml(data: PrintableReceiptData): string {
     const shop = shopLines(data);
+    const sums = billSums(data);
     // 58 mm paper: the same slip, narrower, with slightly smaller type.
     const pageWidth = shop.narrow ? 58 : 80;
     const slipWidth = shop.narrow ? 50 : 72;
@@ -520,10 +538,32 @@ export function thermalReceiptHtml(data: PrintableReceiptData): string {
               `
                   : ''
               }
+              ${
+                data.taxInclusive
+                  ? `
               <div class="meta-line flex justify-between">
-                <span class="label">GST (${shop.taxRate}%):</span>
+                <span class="label">TAXABLE VALUE:</span>
+                <span>${formatINR(sums.taxable)}</span>
+              </div>`
+                  : ''
+              }
+              <div class="meta-line flex justify-between">
+                <span class="label">GST${data.taxInclusive ? ' INCL.' : ''} (${shop.taxRate}%):</span>
                 <span>${formatINR(data.taxAmount)}</span>
               </div>
+              ${
+                sums.cardExtra > 0
+                  ? `
+              <div class="meta-line flex justify-between" style="border-top: 1px dashed #000; padding-top: 3px; margin-top: 3px;">
+                <span class="label">TOTAL:</span>
+                <span class="font-bold">${formatINR(sums.billTotal)}</span>
+              </div>
+              <div class="meta-line flex justify-between">
+                <span class="label">CARD EXTRA (${pctText(data.cardChargePct || 0)}%):</span>
+                <span>+${formatINR(sums.cardExtra)}</span>
+              </div>`
+                  : ''
+              }
               <div class="grand-total flex justify-between">
                 <span>TOTAL PAID:</span>
                 <span>${formatINR(data.grandTotal)}</span>
@@ -565,6 +605,7 @@ export function printTaxInvoice(data: PrintableReceiptData): Promise<boolean> {
 
 export function taxInvoiceHtml(data: PrintableReceiptData): string {
     const shop = shopLines(data);
+    const sums = billSums(data);
     const termLines = shop.terms.split('\n').map((l) => l.trim()).filter(Boolean);
 
     const itemsRows = data.items
@@ -852,14 +893,36 @@ export function taxInvoiceHtml(data: PrintableReceiptData): string {
                 `
                     : ''
                 }
+                ${
+                  data.taxInclusive
+                    ? `
                 <div class="ledger-row">
-                  <span>CGST (${shop.taxRate / 2}%):</span>
+                  <span>Taxable value:</span>
+                  <span style="font-weight: 600; color: #0A0A0A;">${formatINR(sums.taxable)}</span>
+                </div>`
+                    : ''
+                }
+                <div class="ledger-row">
+                  <span>CGST (${shop.taxRate / 2}%)${data.taxInclusive ? ' incl.' : ''}:</span>
                   <span>${formatINR(data.taxAmount / 2)}</span>
                 </div>
                 <div class="ledger-row">
-                  <span>SGST (${shop.taxRate / 2}%):</span>
+                  <span>SGST (${shop.taxRate / 2}%)${data.taxInclusive ? ' incl.' : ''}:</span>
                   <span>${formatINR(data.taxAmount / 2)}</span>
                 </div>
+                ${
+                  sums.cardExtra > 0
+                    ? `
+                <div class="ledger-row" style="border-top: 1px solid #E5E5E7; margin-top: 4px; padding-top: 6px;">
+                  <span>Total:</span>
+                  <span style="font-weight: 700; color: #0A0A0A;">${formatINR(sums.billTotal)}</span>
+                </div>
+                <div class="ledger-row">
+                  <span>Card extra (${pctText(data.cardChargePct || 0)}%):</span>
+                  <span>+${formatINR(sums.cardExtra)}</span>
+                </div>`
+                    : ''
+                }
                 <div class="ledger-row total">
                   <span>TOTAL PAID:</span>
                   <span>${formatINR(data.grandTotal)}</span>
