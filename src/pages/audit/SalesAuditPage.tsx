@@ -1,10 +1,12 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { usePaged } from '../../components/ui/Pagination';
 import { useStore } from '../../services/store';
 import { MetricBlock } from '../../components/ui/MetricBlock';
 import { Button } from '../../components/ui/Button';
 import { formatINR, formatDate, istToday, toIstDateTime } from '../../utils/formatters';
+import { billTaxableValue } from '../../utils/tax';
+import { refreshExpenses, useExpenses } from '../../api/expenses';
 import {
   FileCheck,
   Store,
@@ -31,7 +33,14 @@ const RANGES: Range[] = ['ALL', 'TODAY', 'WEEK', 'MONTH', 'PICK MONTH', 'CUSTOM'
 
 export const SalesAuditPage: React.FC = () => {
   const navigate = useNavigate();
-  const { orders: posBills, onlineOrders: webOrders, returns, payments, settings } = useStore();
+  const { orders: posBills, onlineOrders: webOrders, returns, payments, settings, currentStaff } = useStore();
+  // Net profit (store sales minus expenses) is for staff who can see expenses.
+  const canSeeExpenses = !!currentStaff?.permissions.includes('EXPENSES');
+  const expensesOrNull = useExpenses();
+  useEffect(() => {
+    if (canSeeExpenses) void refreshExpenses();
+  }, [canSeeExpenses]);
+  const [minusExpenses, setMinusExpenses] = useState(false);
   // POS bills + website orders, newest first.
   const orders = useMemo(
     () => [...posBills, ...webOrders].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
@@ -50,29 +59,34 @@ export const SalesAuditPage: React.FC = () => {
   const [fromDate, setFromDate] = useState(() => `${istToday().slice(0, 8)}01`);
   const [toDate, setToDate] = useState(() => istToday());
 
-  // Time-filtered orders
-  const timeFilteredOrders = useMemo(() => {
-    return orders.filter((o) => {
-      if (timeRange === 'TODAY') {
-        return o.createdAt.startsWith(todayStr);
-      }
-      if (timeRange === 'WEEK') {
-        const weekAgo = new Date();
-        weekAgo.setDate(weekAgo.getDate() - 7);
-        return o.createdAt >= toIstDateTime(weekAgo);
-      }
-      if (timeRange === 'MONTH') {
-        const currentMonth = todayStr.substring(0, 7);
-        return o.createdAt.startsWith(currentMonth);
-      }
-      if (timeRange === 'PICK MONTH') return o.createdAt.startsWith(pickMonth);
+  // Is an IST time ("YYYY-MM-DD HH:mm:ss") inside the dates picked? Used for
+  // bills and for expenses alike.
+  const inTimeRange = useMemo(() => {
+    const weekAgo = new Date();
+    weekAgo.setDate(weekAgo.getDate() - 7);
+    const weekAgoStr = toIstDateTime(weekAgo);
+    return (at: string) => {
+      if (timeRange === 'TODAY') return at.startsWith(todayStr);
+      if (timeRange === 'WEEK') return at >= weekAgoStr;
+      if (timeRange === 'MONTH') return at.startsWith(todayStr.substring(0, 7));
+      if (timeRange === 'PICK MONTH') return at.startsWith(pickMonth);
       if (timeRange === 'CUSTOM') {
-        const day = o.createdAt.substring(0, 10);
+        const day = at.substring(0, 10);
         return (!fromDate || day >= fromDate) && (!toDate || day <= toDate);
       }
       return true;
-    });
-  }, [orders, timeRange, todayStr, pickMonth, fromDate, toDate]);
+    };
+  }, [timeRange, todayStr, pickMonth, fromDate, toDate]);
+
+  // Time-filtered orders
+  const timeFilteredOrders = useMemo(() => orders.filter((o) => inTimeRange(o.createdAt)), [orders, inTimeRange]);
+
+  // Expenses for the same dates (Expenses page).
+  const expensesInRange = useMemo(
+    () => (canSeeExpenses ? (expensesOrNull || []).filter((e) => inTimeRange(e.spentAt)) : []),
+    [canSeeExpenses, expensesOrNull, inTimeRange]
+  );
+  const expensesTotal = expensesInRange.reduce((sum, e) => sum + e.amount, 0);
 
   // What the printed statement says it covers.
   const monthName = (ym: string) =>
@@ -99,6 +113,9 @@ export const SalesAuditPage: React.FC = () => {
   const offlineTax = offlineOrders.reduce((sum, o) => sum + o.taxAmount, 0);
   const offlineNetTotal = offlineOrders.reduce((sum, o) => sum + o.grandTotal, 0);
   const offlineAov = offlineOrders.length > 0 ? Math.round(offlineNetTotal / offlineOrders.length) : 0;
+  // Net profit: store sales after discounts, or that minus the expenses for
+  // the same dates. (Products have no cost price, so stock cost is not in it.)
+  const storeNetProfit = minusExpenses ? offlineNetTotal - expensesTotal : offlineNetTotal;
   const offlineOrderIds = useMemo(() => new Set(offlineOrders.map((o) => o.id)), [offlineOrders]);
   const offlineUnsettledReturns = returns.filter(
     (r) => offlineOrderIds.has(r.orderId) && r.status !== 'REFUNDED' && r.status !== 'REJECTED'
@@ -239,15 +256,13 @@ export const SalesAuditPage: React.FC = () => {
       <div className="border-b border-[rgba(0,0,0,0.18)] pb-5 flex flex-col sm:flex-row sm:items-end justify-between gap-4 no-print">
         <div>
           <div className="flex items-center gap-2 text-[10px] font-mono uppercase tracking-widest text-[#4A4844]">
-            <span>STATUTORY FINANCIAL CONTROL</span>
-            <span>/</span>
-            <span>CHANNEL DISCREPANCY LEDGER</span>
+            <span>STORE & WEBSITE SALES</span>
           </div>
           <h1 className="font-display text-2xl sm:text-4xl font-extrabold tracking-tight text-[#111111] mt-1">
-            SALES AUDIT & CHANNEL RECONCILIATION
+            SALES AUDIT
           </h1>
           <p className="text-xs font-mono text-[#4A4844] mt-1">
-            Independent Audit for In-Store Counter POS vs Online DTC Storefront Sales
+            What came in at the shop counter and on the website
           </p>
         </div>
 
@@ -328,17 +343,17 @@ export const SalesAuditPage: React.FC = () => {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <div className="text-[10px] font-mono uppercase tracking-widest text-[#4A4844] font-bold">
-              SALES CHANNEL CONTRIBUTION MATRIX
+              STORE VS WEBSITE
             </div>
             <div className="font-display font-extrabold text-xl text-[#111111] mt-0.5">
-              {formatINR(totalNetRevenue)} Total Audited Revenue
+              {formatINR(totalNetRevenue)} total sales
             </div>
           </div>
 
           <div className="flex items-center gap-4 text-xs font-mono">
             <div className="flex items-center gap-1.5">
               <span className="w-3 h-3 bg-[#111111]" />
-              <span className="font-bold">OFFLINE POS:</span>
+              <span className="font-bold">STORE:</span>
               <span>
                 {formatINR(offlineNetTotal)} (
                 {totalNetRevenue > 0 ? Math.round((offlineNetTotal / totalNetRevenue) * 100) : 0}%)
@@ -346,7 +361,7 @@ export const SalesAuditPage: React.FC = () => {
             </div>
             <div className="flex items-center gap-1.5">
               <span className="w-3 h-3 bg-indigo-600" />
-              <span className="font-bold">ONLINE STORE:</span>
+              <span className="font-bold">WEBSITE:</span>
               <span>
                 {formatINR(onlineNetTotal)} (
                 {totalNetRevenue > 0 ? Math.round((onlineNetTotal / totalNetRevenue) * 100) : 0}%)
@@ -387,23 +402,23 @@ export const SalesAuditPage: React.FC = () => {
               </div>
               <div>
                 <h2 className="font-display font-black text-base uppercase text-[#111111]">
-                  OFFLINE IN-STORE POS AUDIT
+                  STORE
                 </h2>
                 <div className="text-[10px] font-mono text-[#4A4844]">
-                  Visakhapatnam Flagship Counter · Physical Register #01
+                  Bills made at the shop counter
                 </div>
               </div>
             </div>
 
             <span className="px-2 py-0.5 bg-[#111111] text-[#E2E2E4] text-[10px] font-mono font-bold uppercase">
-              {offlineOrders.length} BILLS SETTLED
+              {offlineOrders.length} BILLS
             </span>
           </div>
 
           {/* Offline Topline KPIs */}
           <div className="grid grid-cols-3 gap-2.5 font-mono">
             <div className="p-3 bg-[#D5D5D8] border border-[rgba(0,0,0,0.18)]">
-              <div className="text-[9px] text-[#4A4844] uppercase">POS GROSS SALES</div>
+              <div className="text-[9px] text-[#4A4844] uppercase">SALES BEFORE DISCOUNT</div>
               <div className="font-bold text-sm text-[#111111] mt-0.5">{formatINR(offlineGross)}</div>
             </div>
             <div className="p-3 bg-[#D5D5D8] border border-[rgba(0,0,0,0.18)]">
@@ -411,7 +426,7 @@ export const SalesAuditPage: React.FC = () => {
               <div className="font-bold text-sm text-emerald-700 mt-0.5">-{formatINR(offlineDiscounts)}</div>
             </div>
             <div className="p-3 bg-[#111111] text-[#E2E2E4]">
-              <div className="text-[9px] text-neutral-400 uppercase">NET CASH & POS</div>
+              <div className="text-[9px] text-neutral-400 uppercase">TOTAL RECEIVED</div>
               <div className="font-bold text-sm mt-0.5">{formatINR(offlineNetTotal)}</div>
             </div>
           </div>
@@ -419,31 +434,28 @@ export const SalesAuditPage: React.FC = () => {
           {/* Cash Drawer & Counter Settlement Breakdown */}
           <div className="border border-[rgba(0,0,0,0.18)] bg-[#E2E2E4] p-3.5 space-y-2 font-mono text-xs">
             <div className="font-bold text-[10px] uppercase text-[#111111] flex items-center justify-between">
-              <span>PHYSICAL REGISTER RECONCILIATION:</span>
-              <span className="text-emerald-700 flex items-center gap-1">
-                <CheckCircle2 size={12} /> RECONCILED
-              </span>
+              <span>HOW IT WAS PAID:</span>
             </div>
 
             <div className="divide-y divide-[rgba(0,0,0,0.1)] text-[11px]">
               <div className="py-1.5 flex justify-between text-[#4A4844]">
-                <span>Total Cash Tendered Across Counter:</span>
+                <span>Cash received:</span>
                 <span className="font-semibold text-[#111111]">{formatINR(offlineCashTendered)}</span>
               </div>
               <div className="py-1.5 flex justify-between text-[#4A4844]">
-                <span>Customer Cash Change Returned:</span>
+                <span>Change given back:</span>
                 <span className="text-red-600">-{formatINR(offlineCashChangeReturned)}</span>
               </div>
               <div className="py-1.5 flex justify-between font-bold bg-[#D5D5D8] px-2 border border-[rgba(0,0,0,0.18)]">
-                <span className="text-[#111111]">NET CASH IN PHYSICAL DRAWER:</span>
+                <span className="text-[#111111]">IN-HAND CASH:</span>
                 <span className="text-emerald-800 font-black">{formatINR(netCashInDrawer)}</span>
               </div>
               <div className="py-1.5 flex justify-between text-[#4A4844]">
-                <span>EDC Card Machine Terminal Swipes:</span>
+                <span>Card:</span>
                 <span className="font-semibold text-[#111111]">{formatINR(offlineCardTotal)}</span>
               </div>
               <div className="py-1.5 flex justify-between text-[#4A4844]">
-                <span>Counter Dynamic UPI QR Collections:</span>
+                <span>UPI:</span>
                 <span className="font-semibold text-[#111111]">{formatINR(offlineUpiTotal)}</span>
               </div>
               {upiByAccount.map((u) => (
@@ -453,15 +465,62 @@ export const SalesAuditPage: React.FC = () => {
                 </div>
               ))}
               <div className="py-1.5 flex justify-between text-[#4A4844]">
-                <span>GST Tax Collected (CGST + SGST):</span>
+                <span>GST (CGST + SGST):</span>
                 <span className="font-semibold text-[#111111]">{formatINR(offlineTax)}</span>
               </div>
             </div>
           </div>
 
+          {/* Net profit: store sales, or store sales minus expenses */}
+          {canSeeExpenses && (
+            <div className="border-2 border-[#111111] bg-[#E2E2E4] p-3.5 space-y-2 font-mono text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-[10px] uppercase text-[#111111]">NET PROFIT</span>
+                <label className="flex items-center gap-2 cursor-pointer select-none">
+                  <span className="text-[10px] uppercase tracking-widest text-[#4A4844]">MINUS EXPENSES</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={minusExpenses}
+                    onClick={() => setMinusExpenses(!minusExpenses)}
+                    className={`relative w-8 h-4 border border-[#111111] transition-colors ${minusExpenses ? 'bg-[#111111]' : 'bg-[#D5D5D8]'}`}
+                  >
+                    <span
+                      className={`absolute top-[1px] w-3 h-3 transition-all ${minusExpenses ? 'left-[17px] bg-[#E2E2E4]' : 'left-[1px] bg-[#111111]'}`}
+                    />
+                  </button>
+                </label>
+              </div>
+              <div className="divide-y divide-[rgba(0,0,0,0.1)] text-[11px]">
+                <div className="py-1.5 flex justify-between text-[#4A4844]">
+                  <span>Store sales (after discounts):</span>
+                  <span className="font-semibold text-[#111111]">{formatINR(offlineNetTotal)}</span>
+                </div>
+                {minusExpenses && (
+                  <div className="py-1.5 flex justify-between text-[#4A4844]">
+                    <span>
+                      Expenses ({expensesInRange.length}):
+                    </span>
+                    <span className="text-red-600">-{formatINR(expensesTotal)}</span>
+                  </div>
+                )}
+                <div className="py-1.5 flex justify-between font-bold bg-[#D5D5D8] px-2 border border-[rgba(0,0,0,0.18)]">
+                  <span className="text-[#111111]">{minusExpenses ? 'NET PROFIT AFTER EXPENSES:' : 'NET PROFIT:'}</span>
+                  <span className={`font-black ${storeNetProfit < 0 ? 'text-red-700' : 'text-emerald-800'}`}>
+                    {storeNetProfit < 0 ? '-' : ''}
+                    {formatINR(Math.abs(storeNetProfit))}
+                  </span>
+                </div>
+              </div>
+              <div className="text-[9px] text-[#4A4844]">
+                Same dates as above. Products have no cost price saved, so the cost of the stock is not taken off.
+              </div>
+            </div>
+          )}
+
           <div className="text-[10px] font-mono text-[#4A4844] flex items-center justify-between pt-1">
-            <span>Average Bill Size: <strong>{formatINR(offlineAov)}</strong></span>
-            <span>Returns At Counter: <strong>{offlineUnsettledReturns} Unsettled</strong></span>
+            <span>Average bill: <strong>{formatINR(offlineAov)}</strong></span>
+            <span>Returns open: <strong>{offlineUnsettledReturns}</strong></span>
           </div>
         </div>
 
@@ -474,31 +533,31 @@ export const SalesAuditPage: React.FC = () => {
               </div>
               <div>
                 <h2 className="font-display font-black text-base uppercase text-indigo-950">
-                  ONLINE STOREFRONT DTC AUDIT
+                  WEBSITE
                 </h2>
                 <div className="text-[10px] font-mono text-[#4A4844]">
-                  Online Web Orders · E-Commerce Gateways & Couriers
+                  Orders from studiodeny.com
                 </div>
               </div>
             </div>
 
             <span className="px-2 py-0.5 bg-indigo-600 text-[#E2E2E4] text-[10px] font-mono font-bold uppercase">
-              {onlineOrders.length} ORDERS PROCESSED
+              {onlineOrders.length} ORDERS
             </span>
           </div>
 
           {/* Online Topline KPIs */}
           <div className="grid grid-cols-3 gap-2.5 font-mono">
             <div className="p-3 bg-[#D5D5D8] border border-[rgba(0,0,0,0.18)]">
-              <div className="text-[9px] text-[#4A4844] uppercase">WEB GROSS SALES</div>
+              <div className="text-[9px] text-[#4A4844] uppercase">SALES BEFORE DISCOUNT</div>
               <div className="font-bold text-sm text-[#111111] mt-0.5">{formatINR(onlineGross)}</div>
             </div>
             <div className="p-3 bg-[#D5D5D8] border border-[rgba(0,0,0,0.18)]">
-              <div className="text-[9px] text-[#4A4844] uppercase">WEB PROMO CODES</div>
+              <div className="text-[9px] text-[#4A4844] uppercase">COUPON DISCOUNTS</div>
               <div className="font-bold text-sm text-emerald-700 mt-0.5">-{formatINR(onlineDiscounts)}</div>
             </div>
             <div className="p-3 bg-indigo-950 text-[#E2E2E4]">
-              <div className="text-[9px] text-indigo-300 uppercase">NET REALIZED DTC</div>
+              <div className="text-[9px] text-indigo-300 uppercase">TOTAL RECEIVED</div>
               <div className="font-bold text-sm mt-0.5">{formatINR(onlineNetTotal)}</div>
             </div>
           </div>
@@ -506,43 +565,39 @@ export const SalesAuditPage: React.FC = () => {
           {/* Online Gateway & Logistics Reconciliation */}
           <div className="border border-[rgba(0,0,0,0.18)] bg-[#E2E2E4] p-3.5 space-y-2 font-mono text-xs">
             <div className="font-bold text-[10px] uppercase text-[#111111] flex items-center justify-between">
-              <span>ONLINE GATEWAY & COURIER AUDIT:</span>
-              <span className="text-indigo-700 flex items-center gap-1">
-                <ShieldCheck size={12} /> GATEWAY CAPTURED
-              </span>
+              <span>HOW IT WAS PAID & DELIVERED:</span>
             </div>
 
             <div className="divide-y divide-[rgba(0,0,0,0.1)] text-[11px]">
               <div className="py-1.5 flex justify-between text-[#4A4844]">
-                <span>Online UPI Direct Gateway Settlement:</span>
+                <span>UPI:</span>
                 <span className="font-semibold text-[#111111]">{formatINR(onlineUpiSettled)}</span>
               </div>
               <div className="py-1.5 flex justify-between text-[#4A4844]">
-                <span>Internet Payment Gateway (Card / Netbanking):</span>
+                <span>Card / netbanking:</span>
                 <span className="font-semibold text-[#111111]">{formatINR(onlineCardSettled)}</span>
               </div>
               <div className="py-1.5 flex justify-between text-[#4A4844]">
-                <span>Shipping Fees Invoiced to Customers:</span>
+                <span>Shipping charged:</span>
                 <span className="font-semibold text-[#111111]">{formatINR(onlineShipping)}</span>
               </div>
               <div className="py-1.5 flex justify-between text-[#4A4844]">
-                <span>Shipments Successfully Delivered:</span>
+                <span>Delivered:</span>
                 <span className="font-bold text-emerald-700">{onlineDeliveredCount} Parcels</span>
               </div>
               <div className="py-1.5 flex justify-between text-[#4A4844]">
-                <span>Parcels In Transit / Dispatch (Delhivery, Blue Dart):</span>
+                <span>On the way:</span>
                 <span className="font-bold text-amber-700">{onlineInTransitCount} Dispatched</span>
               </div>
               <div className="py-1.5 flex justify-between text-[#4A4844]">
-                <span>GST Tax On E-Commerce Sales:</span>
+                <span>GST:</span>
                 <span className="font-semibold text-[#111111]">{formatINR(onlineTax)}</span>
               </div>
             </div>
           </div>
 
           <div className="text-[10px] font-mono text-[#4A4844] flex items-center justify-between pt-1">
-            <span>Average Online Basket: <strong>{formatINR(onlineAov)}</strong></span>
-            <span>Courier Partners: <strong>Delhivery, Blue Dart, Shadowfax</strong></span>
+            <span>Average order: <strong>{formatINR(onlineAov)}</strong></span>
           </div>
         </div>
       </div>
@@ -554,7 +609,7 @@ export const SalesAuditPage: React.FC = () => {
         <div className="p-4 border-b border-[rgba(0,0,0,0.18)] bg-[#E2E2E4] flex items-center gap-2">
           <ShieldCheck size={15} className="text-[#111111]" />
           <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-[#111111]">
-            STAFF ACCOUNTABILITY - POS COUNTER
+            STAFF - STORE BILLS
           </h3>
         </div>
         {staffBreakdown.length === 0 ? (
@@ -887,7 +942,7 @@ export const SalesAuditPage: React.FC = () => {
                       <td className="p-1.5 border-r border-[#111111] text-right">
                         {o.taxRate !== undefined ? `${o.taxRate}%${o.taxIsCustom ? '*' : ''}` : '—'}
                       </td>
-                      <td className="p-1.5 border-r border-[#111111] text-right">{formatINR(o.subtotal - (o.discount || 0))}</td>
+                      <td className="p-1.5 border-r border-[#111111] text-right">{formatINR(billTaxableValue(o))}</td>
                       <td className="p-1.5 border-r border-[#111111] text-right">{formatINR(o.taxAmount)}</td>
                       <td className="p-1.5 text-right font-bold">{formatINR(o.grandTotal)}</td>
                     </tr>
@@ -897,7 +952,7 @@ export const SalesAuditPage: React.FC = () => {
                 <tr className="bg-neutral-200 font-bold">
                   <td colSpan={7} className="p-1.5 border-r border-[#111111]">TOTAL</td>
                   <td className="p-1.5 border-r border-[#111111] text-right">
-                    {formatINR(timeFilteredOrders.reduce((s, o) => s + o.subtotal - (o.discount || 0), 0))}
+                    {formatINR(timeFilteredOrders.reduce((s, o) => s + billTaxableValue(o), 0))}
                   </td>
                   <td className="p-1.5 border-r border-[#111111] text-right">{formatINR(totalTaxCollected)}</td>
                   <td className="p-1.5 text-right">{formatINR(totalNetRevenue)}</td>
