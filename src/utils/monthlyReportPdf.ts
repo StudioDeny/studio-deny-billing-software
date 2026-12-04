@@ -417,7 +417,7 @@ function drawInvoice(doc: jsPDF, inv: MonthlyInvoice, id: InvoiceIdentity) {
     rows.push([`SGST ${half}%`, rs(t.sgst)]);
   }
   if (inv.shipping > 0) rows.push(['Shipping', rs(inv.shipping)]);
-  if (Math.abs(inv.otherCharges) > 0.009) rows.push(['Other charges', rs(inv.otherCharges)]);
+  if (Math.abs(inv.otherCharges) > 0.009) rows.push([inv.otherLabel || 'Other charges', rs(inv.otherCharges)]);
   rows.push(['GRAND TOTAL', rs(inv.grandTotal), true]);
 
   y = ensureSpace(doc, y, rows.length * 5 + 40);

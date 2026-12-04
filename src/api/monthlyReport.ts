@@ -1,6 +1,7 @@
 import { supabase } from '../lib/supabaseClient';
 import { fetchAllRows, fetchAllByIds } from './fetchAll';
 import { DbPosBill, DbPosBillItem, DbPosCustomer } from '../types/supabase';
+import { formatRate } from '../utils/tax';
 
 // One invoice as it goes into the monthly PDF - POS bills and website
 // orders normalised to the same shape. Amounts are exactly what was stored;
@@ -38,6 +39,8 @@ export interface MonthlyInvoice {
   // Website orders can carry extra_lines (fees etc.) whose shape this app
   // does not own - surfaced only as the difference to the stored total.
   otherCharges: number;
+  // What the other charges are, when known (e.g. "Card extra (2%)").
+  otherLabel?: string;
   grandTotal: number;
   payments: { method: string; amount: number }[];
   notes: string;
@@ -147,7 +150,11 @@ async function fetchOfflineBills(from: string, to: string): Promise<MonthlyInvoi
     const taxAmount = num(b.tax_amount);
     const shipping = num(b.shipping_fee);
     const grandTotal = num(b.grand_total);
-    const taxable = round2(subtotal - discount);
+    // Bills from 2026-12-04 have GST inside the total (and may carry a card
+    // extra, shown as other charges); older ones added it on top.
+    const taxable = b.tax_inclusive
+      ? round2(grandTotal - num(b.card_charge) - shipping - taxAmount)
+      : round2(subtotal - discount);
     return {
       id: b.id,
       channel: 'OFFLINE' as const,
@@ -168,6 +175,7 @@ async function fetchOfflineBills(from: string, to: string): Promise<MonthlyInvoi
       taxAmount,
       shipping,
       otherCharges: round2(grandTotal - (taxable + taxAmount + shipping)),
+      otherLabel: num(b.card_charge) > 0 ? `Card extra (${formatRate(num(b.card_charge_pct))}%)` : undefined,
       grandTotal,
       payments: ((payments || []) as { bill_id: string; method: string; amount: number }[])
         .filter((p) => p.bill_id === b.id)
