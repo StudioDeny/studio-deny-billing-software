@@ -15,6 +15,7 @@ import { istToday, toIstDateTime } from '../../utils/formatters';
 import { isValidGstin, normalizeGstin } from '../../utils/gstin';
 import { singleItemVariant, variantLabel } from '../../utils/singleItem';
 import { isLowStock } from '../../utils/stock';
+import { compareSizes } from '../../utils/sizes';
 import { Product, ProductVariant, PaymentSplit, Order } from '../../types';
 import {
   Search,
@@ -146,25 +147,11 @@ export const PosBillingPage: React.FC = () => {
     return ['ALL', ...Array.from(cats).sort()];
   }, [products, dbCategories]);
 
-  // Every size in the catalogue, in shop order: XS S M L XL XXL 3XL..., then
-  // numbers low to high, then anything else A-Z.
+  // Every size in the catalogue, in shop order (XS S M L XL..., numbers).
   const sizes = useMemo(() => {
     const all = new Set<string>();
     products.forEach((p) => p.variants.forEach((v) => v.size && all.add(v.size)));
-    const LETTER = ['XXXS', 'XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL', '2XL', 'XXXL', '3XL', '4XL', '5XL', '6XL'];
-    const rank = (sz: string): [number, number, string] => {
-      const up = sz.toUpperCase().trim();
-      const li = LETTER.indexOf(up);
-      if (li >= 0) return [0, li, up];
-      const n = parseFloat(up);
-      if (Number.isFinite(n)) return [1, n, up];
-      return [2, 0, up];
-    };
-    return Array.from(all).sort((a, b) => {
-      const [ga, na, sa] = rank(a);
-      const [gb, nb, sb] = rank(b);
-      return ga - gb || na - nb || sa.localeCompare(sb);
-    });
+    return Array.from(all).sort(compareSizes);
   }, [products]);
 
   const selectedCustomer = customers.find((c) => c.id === selectedCustomerId);
@@ -324,6 +311,28 @@ export const PosBillingPage: React.FC = () => {
     setActiveVariantProduct(null);
     setPickerColor(null);
   };
+
+  // A price-tag barcode scanned into the search box (the scanner types the
+  // SKU and presses Enter): that exact colour and size goes into the bill.
+  // Returns true when the code was a tag's SKU.
+  const addScannedCode = (raw: string): boolean => {
+    const code = raw.trim().toUpperCase();
+    if (!code) return false;
+    for (const product of products) {
+      const variant = product.variants.find((v) => v.sku && v.sku.toUpperCase() === code);
+      if (variant) {
+        handleAddVariantToCart(product, variant);
+        return true;
+      }
+    }
+    return false;
+  };
+  const handleScan = () => {
+    if (addScannedCode(search)) setSearch('');
+  };
+  // A scanner used while nothing is being typed in: its fast keystrokes are
+  // collected here and an Enter adds the tag's size to the bill.
+  const scanBuffer = useRef<{ text: string; at: number }>({ text: '', at: 0 });
 
   // Product tap always asks for colour and size so stock moves on the exact
   // row - except a product sold as a single ONE SIZE piece.
@@ -723,6 +732,24 @@ export const PosBillingPage: React.FC = () => {
       const isTyping =
         !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
 
+      // Barcode scanner with no box focused: keys arrive within a few ms.
+      if (!isTyping && !activeVariantProduct && !receiptOrder && !upiPrompt) {
+        const now = Date.now();
+        const buf = scanBuffer.current;
+        if (now - buf.at > 80) buf.text = '';
+        buf.at = now;
+        if (e.key.length === 1 && /[A-Za-z0-9-]/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          buf.text += e.key;
+        } else if (e.key === 'Enter' && buf.text.length >= 4) {
+          const code = buf.text;
+          buf.text = '';
+          if (addScannedCode(code)) {
+            e.preventDefault();
+            return;
+          }
+        }
+      }
+
       if (e.key === '/' && !isTyping) {
         e.preventDefault();
         searchInputRef.current?.focus();
@@ -843,9 +870,15 @@ export const PosBillingPage: React.FC = () => {
               <input
                 type="text"
                 ref={searchInputRef}
-                placeholder="Search product name or SKU...  ( / )"
+                placeholder="Search product or scan a tag barcode...  ( / )"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleScan();
+                  }
+                }}
                 className="w-full bg-transparent font-mono text-xs focus:outline-none placeholder:text-[#4A4844]"
               />
               {search && (
