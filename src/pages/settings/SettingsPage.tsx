@@ -16,6 +16,7 @@ import {
   FileText,
   Users,
   QrCode,
+  CreditCard,
 } from 'lucide-react';
 import { ALL_PERMISSIONS, DEFAULT_PERMISSIONS_BY_ROLE, PERMISSION_LABELS, PermissionKey, DbStaffRole } from '../../constants/permissions';
 import { printThermalReceipt } from '../../utils/receiptPrinter';
@@ -28,8 +29,8 @@ import { isValidGstin, normalizeGstin } from '../../utils/gstin';
 import { loginEmail } from '../../api/auth';
 import { BillDetails, CommerceSettings, PaperWidth } from '../../types';
 
-type Tab = 'BUSINESS' | 'BILL' | 'BILLING' | 'CUSTOMERS' | 'UPI' | 'PRINTER' | 'STAFF';
-const TAB_IDS: Tab[] = ['BUSINESS', 'BILL', 'BILLING', 'CUSTOMERS', 'UPI', 'PRINTER', 'STAFF'];
+type Tab = 'BUSINESS' | 'BILL' | 'BILLING' | 'CUSTOMERS' | 'UPI' | 'CARD' | 'PRINTER' | 'STAFF';
+const TAB_IDS: Tab[] = ['BUSINESS', 'BILL', 'BILLING', 'CUSTOMERS', 'UPI', 'CARD', 'PRINTER', 'STAFF'];
 
 // Bill number series: 2 to 8 capital letters or numbers (SDS, SDW).
 const SERIES_RE = /^[A-Z0-9]{2,8}$/;
@@ -61,6 +62,9 @@ export const SettingsPage: React.FC = () => {
   const [taxRateHigh, setTaxRateHigh] = useState(String(settings.taxRateHigh));
   const [defaultDiscount, setDefaultDiscount] = useState(String(settings.defaultDiscountPct));
 
+  // Card: extra % the customer pays on the card part of a bill.
+  const [cardChargePct, setCardChargePct] = useState(String(settings.cardChargePct));
+
   // Customers & stock
   const [vipSpend, setVipSpend] = useState(String(settings.vipSpendThreshold));
   const [lowStock, setLowStock] = useState(String(settings.lowStockThreshold));
@@ -82,6 +86,7 @@ export const SettingsPage: React.FC = () => {
     setTaxRateLow(String(settings.taxRateLow));
     setTaxRateHigh(String(settings.taxRateHigh));
     setDefaultDiscount(String(settings.defaultDiscountPct));
+    setCardChargePct(String(settings.cardChargePct));
     setVipSpend(String(settings.vipSpendThreshold));
     setLowStock(String(settings.lowStockThreshold));
     setPrinterName(settings.printer?.name || '');
@@ -135,6 +140,7 @@ export const SettingsPage: React.FC = () => {
     const low = Number(taxRateLow);
     const high = Number(taxRateHigh);
     const discount = Number(defaultDiscount);
+    const cardPct = Number(cardChargePct);
     const vip = Number(vipSpend);
     const lowStockQty = Number(lowStock);
 
@@ -158,6 +164,9 @@ export const SettingsPage: React.FC = () => {
     if (defaultDiscount.trim() === '' || !Number.isFinite(discount) || discount < 0 || discount > 100) {
       return fail('BILLING', 'Invalid Default Discount', 'The default discount is a % between 0 and 100.');
     }
+    if (cardChargePct.trim() === '' || !Number.isFinite(cardPct) || cardPct < 0 || cardPct > 100) {
+      return fail('CARD', 'Invalid Card Extra', 'The card extra is a % between 0 and 100 (0 = no extra).');
+    }
     if (vipSpend.trim() === '' || !Number.isFinite(vip) || vip < 0) {
       return fail('CUSTOMERS', 'Invalid VIP Amount', 'The VIP amount is ₹0 or more.');
     }
@@ -179,6 +188,7 @@ export const SettingsPage: React.FC = () => {
         taxRateLow: low,
         taxRateHigh: high,
         defaultDiscountPct: discount,
+        cardChargePct: cardPct,
         vipSpendThreshold: vip,
         lowStockThreshold: lowStockQty,
         paperWidth,
@@ -290,6 +300,7 @@ export const SettingsPage: React.FC = () => {
     { id: 'BILLING' as const, label: 'BILLING & TAX', icon: <Receipt size={14} /> },
     { id: 'CUSTOMERS' as const, label: 'CUSTOMERS & STOCK', icon: <Users size={14} /> },
     { id: 'UPI' as const, label: 'UPI', icon: <QrCode size={14} /> },
+    { id: 'CARD' as const, label: 'CARD', icon: <CreditCard size={14} /> },
     { id: 'PRINTER' as const, label: 'PRINTER CONFIG', icon: <Printer size={14} /> },
     { id: 'STAFF' as const, label: 'STAFF & ROLES', icon: <ShieldCheck size={14} /> },
   ];
@@ -607,10 +618,12 @@ export const SettingsPage: React.FC = () => {
             <div className={noteCls}>
               <div className="font-bold text-xs text-[#111111]">TAX CONFIGURATION NOTE</div>
               <p className="text-[11px] text-[#4A4844]">
-                GST is decided on the whole bill's taxable value after all discounts: up to ₹{taxThreshold} is
-                taxed at {taxRateLow}%, above ₹{taxThreshold} at {taxRateHigh}% (split equally as CGST + SGST).
-                Set both rates to 0 for bills without GST. The OWNER can override the rate for a single bill with
-                CUSTOM TAX on the billing screen. Saved bills always keep the rate they were charged.
+                GST is inside the final amount the customer pays, after all discounts - it is never added on top.
+                A final amount up to ₹{taxThreshold} has {taxRateLow}% GST inside it, above ₹{taxThreshold}{' '}
+                {taxRateHigh}% (split equally as CGST + SGST). Example: ₹1,300 with ₹200 off = ₹1,100 to pay; at 5%
+                that is ₹1,048 taxable + ₹52 GST. Set both rates to 0 for bills without GST. The OWNER can change the
+                rate for a single bill with CUSTOM TAX on the billing screen. Saved bills always keep the GST they were
+                charged.
               </p>
             </div>
           </div>
@@ -649,6 +662,49 @@ export const SettingsPage: React.FC = () => {
                   helperText="A colour / size with this many pieces or fewer shows as low stock."
                 />
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* 5b. CARD TAB */}
+        {activeTab === 'CARD' && (
+          <div className={panelCls}>
+            <div className="border-b border-[rgba(0,0,0,0.1)] pb-3 flex items-center gap-2">
+              <CreditCard size={16} className="text-[#111111]" />
+              <h3 className="font-bold text-xs uppercase tracking-wider text-[#111111]">CARD PAYMENTS</h3>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className={labelCls}>Card Extra (%)</label>
+                <Input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step="0.01"
+                  value={cardChargePct}
+                  onChange={(e) => setCardChargePct(e.target.value)}
+                  placeholder="0"
+                  helperText="Extra the customer pays when paying by card. 0 = no extra."
+                />
+              </div>
+            </div>
+
+            <div className={noteCls}>
+              <div className="font-bold text-xs text-[#111111]">HOW IT WORKS</div>
+              <p className="text-[11px] text-[#4A4844]">
+                {Number(cardChargePct) > 0 ? (
+                  <>
+                    A ₹1,100 bill paid by card: the bill shows TOTAL ₹1,100, then CARD EXTRA {cardChargePct}%{' '}
+                    {formatINR(Math.round((1100 * Number(cardChargePct)) / 100))}, and the customer pays{' '}
+                    {formatINR(1100 + Math.round((1100 * Number(cardChargePct)) / 100))} on the machine. In a split
+                    (e.g. ₹600 cash + ₹500 card) the extra is only on the card part. There is no GST on the extra.
+                  </>
+                ) : (
+                  <>No extra is added to card payments. Set a % above to add one.</>
+                )}{' '}
+                Bills already made keep what they were charged.
+              </p>
             </div>
           </div>
         )}
